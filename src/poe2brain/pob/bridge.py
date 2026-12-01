@@ -300,6 +300,7 @@ class Pob2Bridge:
             else:
                 env["LUA_CPATH"] = f"{paths.bin_dir}/?.so;{existing_cpath};;"
             env["POB2_SRC_DIR"] = str(paths.src_dir)
+            env.setdefault("POB2_BRIDGE_DIR", str(BRIDGE_LUA_PATH.parent))
 
             cmd = (
                 [sys.executable, "-m", "poe2brain.pob.win_luajit", str(self.bridge_lua_path)]
