@@ -652,3 +652,21 @@ def test_action_transition_kernel_parity_and_runtime_guardrails(
     assert ev_frac5.hit_probability == pytest.approx(0.2)
     assert ev_frac5.warnings and "25.0%" in ev_frac5.warnings[0]
     assert "WARNING" in ev_frac5.notes
+
+
+def test_pool_engine_catalog_delegation_and_cache_aliasing() -> None:
+    from poe2brain.crafting import pool
+
+    with pool.ModPoolEngine() as eng:
+        assert eng._conn is eng._catalog._conn
+        assert eng._levers_by_key is eng._catalog._levers_by_key
+        assert eng._all_levers is eng._catalog._all_levers
+        assert eng._mods_by_slug is eng._catalog._mods_by_slug
+        assert eng._bases_cache is eng._catalog._bases_cache
+
+        base = eng.resolve_base("Galvanic Wand")
+        assert base.poe2db_slug == "Wands"
+        lv = eng.resolve_lever("Celestial Alloy")
+        forced = eng._lookup_forced_mod_entry(base, lv)
+        assert forced is not None
+        assert forced.is_alloy is True

@@ -123,7 +123,8 @@ class Day0ProbeSuiteReport(Poe2Model):
 
 def _pick_live_bases(db_path: Path | None = None) -> dict[str, str]:
     """Dynamically pick high-level live PoE2 base item names from SQLite."""
-    con = sqlite3.connect(db_path or get_gamedata_db_path())
+    target = db_path or get_gamedata_db_path()
+    con = sqlite3.connect(f"file:{target}?mode=ro", uri=True)
     try:
         def pick(item_class: str, tag: str | None = None) -> str:
             rows = con.execute(

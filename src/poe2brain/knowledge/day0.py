@@ -490,7 +490,7 @@ def build_day0_trigger_and_enabler_catalog(
 ) -> Day0TriggerAndEnablerCatalog:
     """Extract blind Meta/Spirit gems and stat-grouped enabler uniques from SQLite."""
     path = db_path or get_gamedata_db_path()
-    con = sqlite3.connect(path)
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
     try:
         # Join skill_mechanics when present for spirit/mana reservation metadata

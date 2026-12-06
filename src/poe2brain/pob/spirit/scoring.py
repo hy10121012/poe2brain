@@ -593,30 +593,6 @@ def probe_spirit_impacts_in_pob(
     return measured, None
 
 
-def measure_spirit_skills_in_pob(
-    service: BuildService,
-    slot: str,
-    baseline_stats: BuildStats,
-    *,
-    equipped_groups: Sequence[tuple[str, int]] = (),
-    candidate_skills: Sequence[tuple[str, Sequence[str]]] = (),
-    max_equipped_probes: int = 6,
-    max_candidate_probes: int = 6,
-) -> dict[str, MeasuredSpiritImpact]:
-    """Measure modeled Spirit skills directly in PoB2 before falling back to static profiles."""
-    measured, _ = probe_spirit_impacts_in_pob(
-        service,
-        slot,
-        baseline_stats,
-        equipped_groups=equipped_groups,
-        candidate_skills=candidate_skills,
-        include_spirit_sources=False,
-        max_equipped_probes=max_equipped_probes,
-        max_candidate_probes=max_candidate_probes,
-    )
-    return measured
-
-
 def _score_spirit_skill(
     skill_name: str,
     *,

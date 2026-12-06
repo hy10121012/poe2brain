@@ -176,11 +176,12 @@ def _close_loaded_pob_services() -> None:
     if mcp_common is not None:
         mcp_common.close_pob_services()
         return
-    pob_cmds = sys.modules.get("poe2brain.cli.pob_cmds")
-    if pob_cmds is not None:
-        reset_fn = getattr(pob_cmds, "_close_cli_pob_service", None)
-        if callable(reset_fn):
-            reset_fn()
+    for mod_name in ("poe2brain.cli.pob_executors", "poe2brain.cli.pob_cmds"):
+        pob_mod = sys.modules.get(mod_name)
+        if pob_mod is not None:
+            reset_fn = getattr(pob_mod, "_close_cli_pob_service", None)
+            if callable(reset_fn):
+                reset_fn()
     bridge_mod = sys.modules.get("poe2brain.pob.bridge")
     if bridge_mod is not None:
         close_fn = getattr(bridge_mod, "close_default_pob2_bridge", None)

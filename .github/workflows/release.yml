@@ -30,7 +30,7 @@ jobs:
           enable-cache: true
           python-version: "3.12"
 
-      - name: Verify tag matches __version__, pyproject.toml, and plugin.json
+      - name: Verify tag matches __version__, pyproject.toml, and plugin manifests
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
@@ -39,12 +39,16 @@ jobs:
           tag = os.environ["RELEASE_TAG"].removeprefix("v")
           py_ver = tomllib.loads(pathlib.Path("pyproject.toml").read_text("utf-8"))["project"]["version"]
           plug_ver = json.loads(pathlib.Path("plugin.json").read_text("utf-8"))["version"]
+          cp_ver = json.loads(pathlib.Path(".claude-plugin/plugin.json").read_text("utf-8"))["version"]
+          cm = json.loads(pathlib.Path(".claude-plugin/marketplace.json").read_text("utf-8"))
+          cm_meta_ver = cm["metadata"]["version"]
+          cm_plug_ver = cm["plugins"][0]["version"]
           init_text = pathlib.Path("src/poe2brain/__init__.py").read_text("utf-8")
           m = re.search(r'__version__\s*=\s*"([^"]+)"', init_text)
           init_ver = m.group(1) if m else ""
-          assert tag == py_ver == plug_ver == init_ver, (
-              f"Version mismatch: tag={tag!r}, pyproject={py_ver!r}, "
-              f"plugin={plug_ver!r}, __init__={init_ver!r}"
+          assert tag == py_ver == plug_ver == cp_ver == cm_meta_ver == cm_plug_ver == init_ver, (
+              f"Version mismatch: tag={tag!r}, pyproject={py_ver!r}, plugin={plug_ver!r}, "
+              f"claude_plugin={cp_ver!r}, marketplace={cm_meta_ver!r}/{cm_plug_ver!r}, __init__={init_ver!r}"
           )
           print(f"Verified release version {tag}")
           PY

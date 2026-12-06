@@ -5,6 +5,7 @@ from __future__ import annotations
 import atexit
 import functools
 import hashlib
+import json
 import logging
 import os
 import signal
@@ -14,9 +15,7 @@ import tempfile
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Literal
-
-import httpx
+from typing import TYPE_CHECKING, Any, Literal
 
 from poe2brain import ATTRIBUTION, LICENSE_SPDX, LICENSE_SUMMARY, __version__
 from poe2brain.config import (
@@ -37,25 +36,6 @@ from poe2brain.config import (
     get_preferred_language,
     require_international,
 )
-from poe2brain.crafting import (
-    CraftingPlanner,
-    CraftProfitScanner,
-    ModPoolEngine,
-    RemovedLeverError,
-)
-from poe2brain.filters import FilterGenerator, NeverSinkAdapter
-from poe2brain.http import (
-    BrowserVerificationRequired,
-    open_browser_handoff,
-    should_auto_open_browser,
-)
-from poe2brain.impersonate import impersonation_enabled
-from poe2brain.knowledge import KnowledgeService, MetaService
-from poe2brain.knowledge.zh_aliases import (
-    BuildLanguage,
-    SocketedItemTextRequired,
-    chinese_build_report,
-)
 from poe2brain.models.common import (
     EngineStatus,
     coerce_str_list,
@@ -63,22 +43,23 @@ from poe2brain.models.common import (
 from poe2brain.models.common import (
     parse_unified_budget as parse_unified_budget,
 )
-from poe2brain.ninja import NinjaBuildsService
-from poe2brain.pob import (
-    BuildService,
-    Pob2BridgeError,
-    close_default_pob2_bridge,
-    get_default_pob2_bridge,
-)
-from poe2brain.pob.service import _close_default_build_service
-from poe2brain.trade import (
-    ArbitrageScanner,
-    EconomyService,
-    Trade2Client,
-    TradeAdvisor,
-    parse_clipboard_item,
-    parsed_item_to_pob2_text,
-)
+
+if TYPE_CHECKING:
+    from poe2brain.crafting import (
+        CraftingPlanner,
+        CraftProfitScanner,
+    )
+    from poe2brain.filters import FilterGenerator, NeverSinkAdapter
+    from poe2brain.knowledge import KnowledgeService, MetaService
+    from poe2brain.knowledge.zh_aliases import BuildLanguage
+    from poe2brain.ninja import NinjaBuildsService
+    from poe2brain.pob import BuildService
+    from poe2brain.trade import (
+        ArbitrageScanner,
+        EconomyService,
+        Trade2Client,
+        TradeAdvisor,
+    )
 
 _MCP_TOOL_REGISTRY: list[Callable[..., Any]] = []
 _MCP_SERVERS: dict[str, Any] = {}
@@ -87,6 +68,37 @@ _MCP_SERVERS: dict[str, Any] = {}
 def _mcp_tool(fn: Callable[..., Any]) -> Callable[..., Any]:
     _MCP_TOOL_REGISTRY.append(fn)
     return fn
+
+
+def _compact_mcp_tool_schema(node: Any) -> Any:
+    """Strip Pydantic JSON-Schema boilerplate (`title`, `anyOf: [X, null]`, `default: null`)."""
+    if isinstance(node, dict):
+        if "anyOf" in node and isinstance(node["anyOf"], list):
+            non_null = [branch for branch in node["anyOf"] if branch != {"type": "null"}]
+            if len(non_null) < len(node["anyOf"]):
+                if len(non_null) == 1 and isinstance(non_null[0], dict):
+                    merged = dict(non_null[0])
+                    for k, v in node.items():
+                        if k not in ("anyOf", "title") and not (k == "default" and v is None):
+                            merged[k] = v
+                    return _compact_mcp_tool_schema(merged)
+                cleaned = {
+                    k: (non_null if k == "anyOf" else v)
+                    for k, v in node.items()
+                    if k != "title" and not (k == "default" and v is None)
+                }
+                return _compact_mcp_tool_schema(cleaned)
+        out: dict[str, Any] = {}
+        for k, v in node.items():
+            if k == "title":
+                continue
+            if k == "default" and v is None:
+                continue
+            out[k] = _compact_mcp_tool_schema(v)
+        return out
+    if isinstance(node, list):
+        return [_compact_mcp_tool_schema(item) for item in node]
+    return node
 
 
 def _wrap_mcp_output_guard(fn: Callable[..., Any]) -> Callable[..., Any]:
@@ -111,9 +123,23 @@ def _wrap_mcp_output_guard(fn: Callable[..., Any]) -> Callable[..., Any]:
     return _guarded
 
 
+def _wrap_mcp_wire(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Emit compact single-line JSON on MCP wire while keeping Python tool calls returning dicts."""
+    guarded = _wrap_mcp_output_guard(fn)
+
+    @functools.wraps(fn)
+    def _wire(*args: Any, **kwargs: Any) -> Any:
+        result = guarded(*args, **kwargs)
+        if isinstance(result, (dict, list)):
+            return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+        return result
+
+    return _wire
+
+
 def get_mcp_server(profile: str = "full") -> Any:
     """Lazily import FastMCP and register MCP tools for the full or core profile."""
-    from poe2brain.setup_tools import CORE_MCP_TOOL_NAMES, SUPPORTED_MCP_PROFILES
+    from poe2brain.setup.mcp_clients import CORE_MCP_TOOL_NAMES, SUPPORTED_MCP_PROFILES
 
     prof = (profile or "full").strip().lower()
     if prof not in SUPPORTED_MCP_PROFILES:
@@ -147,7 +173,9 @@ def get_mcp_server(profile: str = "full") -> Any:
     for fn in _MCP_TOOL_REGISTRY:
         if prof == "core" and fn.__name__ not in CORE_MCP_TOOL_NAMES:
             continue
-        server.tool()(_wrap_mcp_output_guard(fn))
+        server.tool(structured_output=False)(_wrap_mcp_wire(fn))
+    for tool in server._tool_manager._tools.values():
+        tool.parameters = _compact_mcp_tool_schema(tool.parameters)
     _MCP_SERVERS[prof] = server
     if prof == "full":
         globals()["mcp"] = server
@@ -182,6 +210,8 @@ def get_knowledge_service() -> KnowledgeService:
     global _KNOWLEDGE_SVC
     db_path = get_gamedata_db_path()
     if _KNOWLEDGE_SVC is None or _KNOWLEDGE_SVC.db.db_path != db_path:
+        from poe2brain.knowledge.service import KnowledgeService
+
         _KNOWLEDGE_SVC = KnowledgeService(db=db_path)
     return _KNOWLEDGE_SVC
 
@@ -189,6 +219,8 @@ def get_knowledge_service() -> KnowledgeService:
 def _shared_economy_service() -> EconomyService:
     global _ECONOMY_SVC
     if _ECONOMY_SVC is None:
+        from poe2brain.trade.economy import EconomyService
+
         _ECONOMY_SVC = EconomyService()
     return _ECONOMY_SVC
 
@@ -201,6 +233,8 @@ def get_economy_service() -> EconomyService:
 def get_trade2_client() -> Trade2Client:
     global _TRADE2_CLIENT
     if _TRADE2_CLIENT is None:
+        from poe2brain.trade.trade2_client import Trade2Client
+
         _TRADE2_CLIENT = Trade2Client(economy=_shared_economy_service())
     return _TRADE2_CLIENT
 
@@ -209,6 +243,8 @@ def get_trade_advisor() -> TradeAdvisor:
     require_international("Trade listings")
     global _TRADE_ADVISOR
     if _TRADE_ADVISOR is None:
+        from poe2brain.trade.advisor import TradeAdvisor
+
         _TRADE_ADVISOR = TradeAdvisor(
             economy=_shared_economy_service(),
             trade2=get_trade2_client(),
@@ -220,17 +256,24 @@ def get_crafting_planner() -> CraftingPlanner:
     global _CRAFTING_PLANNER
     db_path = get_gamedata_db_path()
     if _CRAFTING_PLANNER is None or _CRAFTING_PLANNER.engine.db_path != db_path:
+        from poe2brain.crafting.planner import CraftingPlanner
+        from poe2brain.crafting.pool import ModPoolEngine
+
         _CRAFTING_PLANNER = CraftingPlanner(ModPoolEngine(db_path=db_path))
     return _CRAFTING_PLANNER
 
 
 def get_build_service() -> BuildService:
     global _BUILD_SVC
+    from poe2brain.pob.bridge import get_default_pob2_bridge
+
     bridge = get_default_pob2_bridge()
     if _BUILD_SVC is not None and _BUILD_SVC.bridge is not bridge:
         _BUILD_SVC.close()
         _BUILD_SVC = None
     if _BUILD_SVC is None:
+        from poe2brain.pob.service import BuildService
+
         _BUILD_SVC = BuildService(
             bridge=bridge,
             owns_bridge=False,
@@ -243,6 +286,8 @@ def get_build_service() -> BuildService:
 def get_meta_service() -> MetaService:
     global _META_SVC
     if _META_SVC is None:
+        from poe2brain.knowledge.meta import MetaService
+
         _META_SVC = MetaService(economy_service=_shared_economy_service())
     return _META_SVC
 
@@ -253,6 +298,8 @@ def get_ninja_service() -> NinjaBuildsService:
     b_svc = get_build_service()
     m_svc = get_meta_service()
     if _NINJA_SVC is None or _NINJA_SVC._build_service is not b_svc:
+        from poe2brain.ninja.service import NinjaBuildsService
+
         _NINJA_SVC = NinjaBuildsService(
             build_service=b_svc,
             meta_service=m_svc,
@@ -269,6 +316,8 @@ def get_filter_generator() -> FilterGenerator:
         or _FILTER_GEN.economy_service is not econ
         or _FILTER_GEN.build_service is not b_svc
     ):
+        from poe2brain.filters.generator import FilterGenerator
+
         _FILTER_GEN = FilterGenerator(
             economy_service=econ,
             build_service=b_svc,
@@ -280,6 +329,8 @@ def get_neversink_adapter() -> NeverSinkAdapter:
     global _NEVERSINK_ADAPTER
     gen = get_filter_generator()
     if _NEVERSINK_ADAPTER is None or _NEVERSINK_ADAPTER.generator is not gen:
+        from poe2brain.filters.neversink import NeverSinkAdapter
+
         _NEVERSINK_ADAPTER = NeverSinkAdapter(generator=gen)
     return _NEVERSINK_ADAPTER
 
@@ -289,6 +340,8 @@ def get_craft_profit_scanner() -> CraftProfitScanner:
     global _CRAFT_PROFIT_SCANNER
     planner = get_crafting_planner()
     if _CRAFT_PROFIT_SCANNER is None or _CRAFT_PROFIT_SCANNER.planner is not planner:
+        from poe2brain.crafting.profit import CraftProfitScanner
+
         _CRAFT_PROFIT_SCANNER = CraftProfitScanner(
             planner=planner,
             economy=_shared_economy_service(),
@@ -302,6 +355,8 @@ def get_arbitrage_scanner() -> ArbitrageScanner:
     global _ARBITRAGE_SCANNER
     k_db = get_knowledge_service().db
     if _ARBITRAGE_SCANNER is None or _ARBITRAGE_SCANNER.db.db_path != k_db.db_path:
+        from poe2brain.trade.arbitrage import ArbitrageScanner
+
         _ARBITRAGE_SCANNER = ArbitrageScanner(
             economy=_shared_economy_service(),
             trade2=get_trade2_client(),
@@ -405,6 +460,8 @@ def normalize_item_text_for_pob2(raw_text: str) -> str:
     if not stripped:
         raise ValueError("Item text cannot be empty.")
     if "\n--------\n" in stripped or stripped.startswith("Item Class:"):
+        from poe2brain.trade.item_parser import parse_clipboard_item, parsed_item_to_pob2_text
+
         parsed = parse_clipboard_item(stripped)
         return parsed_item_to_pob2_text(parsed)
     return stripped
@@ -497,16 +554,29 @@ def resolve_live_crafting_prices(
             prices["Chaos Orb"] = float(rates.chaos_exalted)
         if prices:
             return prices, f"live_economy:{league}"
-    except (httpx.HTTPError, OSError):
-        pass
+    except Exception as exc:
+        import httpx
+
+        if not isinstance(exc, (httpx.HTTPError, OSError)):
+            raise
     return None, "fallback_reference_0.5.5"
 
 
 def format_domain_error(
     exc: Exception, *, lang: BuildLanguage | None = None, open_browser: bool | None = None
 ) -> dict[str, Any]:
+    import httpx
+
+    from poe2brain.crafting.pool import RemovedLeverError
+    from poe2brain.http import (
+        BrowserVerificationRequired,
+        open_browser_handoff,
+        should_auto_open_browser,
+    )
     from poe2brain.i18n.resolver import is_zh_language
+    from poe2brain.knowledge.zh_aliases import SocketedItemTextRequired
     from poe2brain.output_guard import classify_error_code
+    from poe2brain.pob.bridge import Pob2BridgeError
 
     eff_lang = lang if lang is not None else get_preferred_language()
     payload: dict[str, Any]
@@ -679,6 +749,8 @@ def _safe_tool_call(
     try:
         result = fn()
         if is_zh_language(eff_lang) and isinstance(result, dict):
+            from poe2brain.knowledge.zh_aliases import chinese_build_report
+
             result = chinese_build_report(result, locale=_normalize_locale(eff_lang))
         if include_runtime_notices and isinstance(result, dict):
             result = attach_runtime_notices(result)
@@ -688,8 +760,9 @@ def _safe_tool_call(
 
 
 def collect_engine_status() -> EngineStatus:
+    from poe2brain.impersonate import impersonation_enabled
     from poe2brain.pob.bootstrap import is_pob2_commit_current, read_pob2_manifest_commit
-    from poe2brain.setup_tools import get_update_status
+    from poe2brain.setup.updater import get_update_status
 
     pob2 = get_pob2_paths()
     db_path = get_gamedata_db_path()
@@ -759,8 +832,14 @@ def close_pob_services() -> None:
             pass
         _BUILD_SVC = None
     _HYDRATED_SLOTS.clear()
-    _close_default_build_service()
-    close_default_pob2_bridge()
+    if "poe2brain.pob.service" in sys.modules:
+        from poe2brain.pob.service import _close_default_build_service
+
+        _close_default_build_service()
+    if "poe2brain.pob.bridge" in sys.modules:
+        from poe2brain.pob.bridge import close_default_pob2_bridge
+
+        close_default_pob2_bridge()
 
 
 def close_services() -> None:
@@ -804,8 +883,14 @@ def close_services() -> None:
     _FILTER_GEN = None
     _NEVERSINK_ADAPTER = None
     _HYDRATED_SLOTS.clear()
-    _close_default_build_service()
-    close_default_pob2_bridge()
+    if "poe2brain.pob.service" in sys.modules:
+        from poe2brain.pob.service import _close_default_build_service
+
+        _close_default_build_service()
+    if "poe2brain.pob.bridge" in sys.modules:
+        from poe2brain.pob.bridge import close_default_pob2_bridge
+
+        close_default_pob2_bridge()
 
 
 atexit.register(close_services)
@@ -863,7 +948,7 @@ def _start_mcp_background_updater() -> threading.Thread | None:
 def main(argv: list[str] | None = None) -> None:
     import argparse
 
-    from poe2brain.setup_tools import CORE_MCP_TOOL_NAMES
+    from poe2brain.setup.mcp_clients import CORE_MCP_TOOL_NAMES
 
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):

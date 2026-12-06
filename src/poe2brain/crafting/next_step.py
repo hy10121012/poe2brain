@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -19,7 +20,7 @@ from poe2brain.crafting.pool import (
     exact_three_choice_unveil_prob,
 )
 from poe2brain.models.common import AffixSide, Poe2Model
-from poe2brain.models.items import ItemRarity
+from poe2brain.models.items import ItemRarity, ItemRequirements, ModDomain, ParsedItem, ParsedMod
 
 if TYPE_CHECKING:
     from poe2brain.crafting.planner import CraftingPlanner
@@ -137,15 +138,206 @@ class CraftSweetspotReport(Poe2Model):
 
 
 _EMPTY_EE2_BUNDLE: Any = None
+_NUM_RE = re.compile(r"[+-]?\d+(?:\.\d+)?")
+_PROP_PREFIXES: tuple[str, ...] = (
+    "Item Level:",
+    "Area Level:",
+    "Quality",
+    "Sockets:",
+    "Armour:",
+    "Evasion Rating:",
+    "Energy Shield:",
+    "Ward:",
+    "Block Chance:",
+    "Physical Damage:",
+    "Elemental Damage:",
+    "Chaos Damage:",
+    "Lightning Damage:",
+    "Cold Damage:",
+    "Fire Damage:",
+    "Attacks per Second:",
+    "Critical Hit Chance:",
+    "Weapon Range:",
+    "Reload Time:",
+    "Spirit:",
+    "Stack Size:",
+    "Waystone ",
+    "Note:",
+    "Requires:",
+    "Requirements:",
+    "Level:",
+    "Str:",
+    "Dex:",
+    "Int:",
+    "Grants Skill:",
+    "Lasts ",
+    "Recovers ",
+    "Consumes ",
+    "Currently has ",
+    "Place into ",
+    "Right click ",
+)
+_FLAG_LINES: frozenset[str] = frozenset(
+    {
+        "Corrupted",
+        "Twice Corrupted",
+        "Sanctified",
+        "Mirrored",
+        "Unidentified",
+        "Fractured Item",
+        "Desecrated",
+        "Split",
+    }
+)
+_DOMAIN_SUFFIXES: tuple[tuple[str, ModDomain], ...] = (
+    ("(implicit)", ModDomain.IMPLICIT),
+    ("(fractured)", ModDomain.FRACTURED),
+    ("(desecrated)", ModDomain.DESECRATED),
+    ("(rune)", ModDomain.RUNE),
+    ("(augment)", ModDomain.RUNE),
+    ("(enchant)", ModDomain.ENCHANT),
+    ("(crafted)", ModDomain.CRAFTED),
+)
+
+
+def _parse_clipboard_fast(item_text: str) -> ParsedItem | None:
+    """Pure-stdlib fast parser for standard English PoE2 Ctrl+C items (skips trade.stat_matcher)."""
+    raw = item_text.strip()
+    if not raw or not raw.isascii() or "{" in raw:
+        return None
+    sections = [
+        [ln.strip() for ln in sec.splitlines() if ln.strip()]
+        for sec in re.split(r"\r?\n-{4,}\r?\n", raw)
+    ]
+    sections = [s for s in sections if s]
+    if not sections:
+        return None
+
+    header = sections[0]
+    item_class: str | None = None
+    rarity: ItemRarity | None = None
+    name_lines: list[str] = []
+    for ln in header:
+        if ln.startswith("Item Class:"):
+            item_class = ln.split(":", 1)[1].strip()
+        elif ln.startswith("Rarity:"):
+            r_str = ln.split(":", 1)[1].strip().lower()
+            if r_str == "normal":
+                rarity = ItemRarity.NORMAL
+            elif r_str == "magic":
+                rarity = ItemRarity.MAGIC
+            elif r_str == "rare":
+                rarity = ItemRarity.RARE
+            else:
+                return None
+        else:
+            name_lines.append(ln)
+    if rarity is None or not name_lines:
+        return None
+    if rarity == ItemRarity.RARE and len(name_lines) >= 2:
+        item_name: str | None = name_lines[0]
+        base_type = name_lines[1]
+    else:
+        item_name = None
+        base_type = name_lines[-1]
+
+    ilvl: int | None = None
+    quality = 0
+    catalyst_type: str | None = None
+    req_level = 0
+    corrupted = False
+    twice_corrupted = False
+    sanctified = False
+    mirrored = False
+    mods: list[ParsedMod] = []
+
+    for sec in sections[1:]:
+        if all(ln in _FLAG_LINES for ln in sec):
+            for ln in sec:
+                if ln == "Corrupted":
+                    corrupted = True
+                elif ln == "Twice Corrupted":
+                    twice_corrupted = True
+                    corrupted = True
+                elif ln == "Sanctified":
+                    sanctified = True
+                elif ln == "Mirrored":
+                    mirrored = True
+            continue
+
+        # Check if property/requirement section
+        first = sec[0]
+        if any(first.startswith(pref) for pref in _PROP_PREFIXES):
+            for ln in sec:
+                if ln.startswith("Item Level:"):
+                    m_i = re.search(r"(\d+)", ln)
+                    if m_i:
+                        ilvl = int(m_i.group(1))
+                elif ln.startswith("Quality"):
+                    m_cat = re.match(r"^Quality\s*\(([^)]+)\)\s*:\s*\+?(\d+)%", ln)
+                    if m_cat:
+                        catalyst_type = m_cat.group(1).strip()
+                        quality = int(m_cat.group(2))
+                    else:
+                        m_q = re.search(r"\+?(\d+)%", ln)
+                        if m_q:
+                            quality = int(m_q.group(1))
+                elif ln.startswith("Requires:") or ln.startswith("Level:"):
+                    m_lvl = re.search(r"Level:?\s*(\d+)", ln)
+                    if m_lvl:
+                        req_level = int(m_lvl.group(1))
+            continue
+
+        # Mod section
+        for ln in sec:
+            if ln in _FLAG_LINES or any(ln.startswith(pref) for pref in _PROP_PREFIXES):
+                continue
+            domain = ModDomain.EXPLICIT
+            clean_ln = ln
+            if clean_ln.endswith("(unscalable)"):
+                clean_ln = clean_ln[: -len("(unscalable)")].strip()
+            if clean_ln.endswith("(augmented)"):
+                clean_ln = clean_ln[: -len("(augmented)")].strip()
+            for suf, dom in _DOMAIN_SUFFIXES:
+                if clean_ln.endswith(suf):
+                    domain = dom
+                    clean_ln = clean_ln[: -len(suf)].strip()
+                    break
+            vals = [float(x) for x in _NUM_RE.findall(clean_ln)]
+            mods.append(ParsedMod(raw_text=clean_ln, domain=domain, values=vals))
+
+    return ParsedItem(
+        raw_text=item_text,
+        item_class=item_class,
+        rarity=rarity,
+        name=item_name,
+        base_type=base_type,
+        item_level=ilvl,
+        quality=quality,
+        catalyst_type=catalyst_type,
+        requirements=ItemRequirements(level=req_level),
+        corrupted=corrupted,
+        twice_corrupted=twice_corrupted,
+        sanctified=sanctified,
+        mirrored=mirrored,
+        mods=mods,
+    )
 
 
 def _parse_item_for_crafting(item_text: str, engine: ModPoolEngine) -> tuple[Any, CraftingState]:
     """Parse clipboard text into `(ParsedItem, CraftingState)` without loading EE2 trade stats.
 
-    `ModPoolEngine.parse_state_from_item` matches mods directly against SQLite `mod_tiers`,
-    so loading the 100ms Trade2 EE2 stat bundle is only needed as a fallback when a Magic item's
-    affixed name cannot be resolved directly by `engine.resolve_base`.
+    Uses a pure-stdlib PoE2 clipboard fast-path first (avoiding importing `trade.stat_matcher` /
+    `models.builds`), falling back to `parse_clipboard_item` only for CJK text, Alt-details, or
+    affixed Magic base names.
     """
+    fast_item = _parse_clipboard_fast(item_text)
+    if fast_item is not None:
+        try:
+            return fast_item, engine.parse_state_from_item(fast_item)
+        except ValueError:
+            pass
+
     global _EMPTY_EE2_BUNDLE
     from pathlib import Path
 
@@ -627,6 +819,11 @@ def _recommend_craft_next_v2(
 
     options: list[CraftNextOption] = []
     for act_spec in legal_specs:
+        lv_obj = engine.resolve_lever(act_spec.lever_name)
+        om_objs = [engine.resolve_lever(o) for o in act_spec.omens]
+        step_cost = price_book.action_cost(lv_obj, om_objs, use_category_fallback=True)
+        if step_cost is None or step_cost <= 0.0:
+            continue
         res: PoolEvalResult = engine.evaluate_action(
             state,
             missing_target_ids,
@@ -635,9 +832,6 @@ def _recommend_craft_next_v2(
             protected_mod_ids=protected_ids,
         )
         if res.hit_probability <= 0.0:
-            continue
-        step_cost = price_book.action_cost(res.lever, res.omens, use_category_fallback=True)
-        if step_cost is None or step_cost <= 0.0:
             continue
 
         exp_step_cost = step_cost / res.hit_probability
@@ -1039,6 +1233,11 @@ def recommend_craft_next(
 
     options: list[CraftNextOption] = []
     for act_spec in legal_specs:
+        lv_obj = engine.resolve_lever(act_spec.lever_name)
+        om_objs = [engine.resolve_lever(o) for o in act_spec.omens]
+        step_cost = price_book.action_cost(lv_obj, om_objs, use_category_fallback=True)
+        if step_cost is None or step_cost <= 0.0:
+            continue
         res: PoolEvalResult = engine.evaluate_action(
             state,
             missing_target_ids,
@@ -1047,9 +1246,6 @@ def recommend_craft_next(
             protected_mod_ids=protected_ids,
         )
         if res.hit_probability <= 0.0:
-            continue
-        step_cost = price_book.action_cost(res.lever, res.omens, use_category_fallback=True)
-        if step_cost is None or step_cost <= 0.0:
             continue
 
         exp_step_cost = step_cost / res.hit_probability

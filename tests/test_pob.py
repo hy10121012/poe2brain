@@ -1516,3 +1516,60 @@ def test_import_warnings_skill_group_audit_and_duplicate_lineage_check(
     )
     custom_cfg = build_service.get_stats(slot)
     assert any("dewater_recommended" in w for w in custom_cfg.import_warnings)
+
+
+def test_submodule_pure_helpers_smoke() -> None:
+    import poe2brain.pob.hc_audit as pob_hc_audit
+    import poe2brain.pob.optimizer as pob_optimizer
+    import poe2brain.pob.stats as pob_stats
+    import poe2brain.pob.upgrades as pob_upgrades
+    import poe2brain.pob.what_if as pob_what_if
+
+    est = pob_upgrades.estimate_poe2_gold_respec(90, refunded_passives=2, refunded_ascendancy=1)
+    assert est.character_level == 90
+    assert est.total_gold_cost == 7 * est.gold_per_passive_point
+
+    emotions, tier = pob_optimizer._resolve_anoint_emotions(["Ire", "Fear", "Melancholy"])
+    assert emotions == [
+        "Diluted Liquid Ire",
+        "Concentrated Liquid Fear",
+        "Potent Liquid Melancholy",
+    ]
+    assert tier == "endgame_simulacrum"
+
+    rewritten = pob_optimizer._rewrite_item_runes(
+        "Rarity: RARE\nTest\nSockets: S S\nRune: Old Rune\nImplicits: 0\n+50 to maximum Life",
+        ["Locked Rune"],
+        ["Greater Iron Rune"],
+    )
+    assert "Rune: Locked Rune" in rewritten
+    assert "Rune: Greater Iron Rune" in rewritten
+    assert "Rune: Old Rune" not in rewritten
+
+    edited = pob_what_if._edit_pob_item_text(
+        "Rarity: RARE\nTest\nImplicits: 0\n+20 to Strength\n+30 to maximum Life",
+        add_mod_lines=["+40% to Fire Resistance"],
+        remove_mod_substrings=["strength"],
+        set_quality=20,
+    )
+    assert "Quality: 20" in edited
+    assert "+40% to Fire Resistance" in edited
+    assert "Strength" not in edited
+
+    stats = pob_stats._to_build_stats(
+        {
+            "Life": 1200,
+            "EnergyShield": 3000,
+            "FireResist": 75,
+            "ColdResist": 75,
+            "LightningResist": 75,
+            "ChaosResist": 0,
+            "ChaosMaximumHitTaken": 3000,
+        },
+        character={"level": 85},
+    )
+    risks, pinnacle_ready, charms = pob_hc_audit._evaluate_hc_rip_risks(stats)
+    assert not pinnacle_ready
+    assert charms == []
+    assert any(r.risk_id == "bleed_poison_es_bypass" for r in risks)
+    assert any(r.risk_id == "chaos_2x_es_vulnerability" for r in risks)

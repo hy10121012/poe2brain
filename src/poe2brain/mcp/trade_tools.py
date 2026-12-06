@@ -4,19 +4,23 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from poe2brain.config import DEFAULT_LEAGUE, require_international
 from poe2brain.knowledge.zh_aliases import require_text_for_socket_query
 from poe2brain.mcp import common
-from poe2brain.pob import LiveSlotUpgradeReport
-from poe2brain.pob.budget import BudgetObjective, BudgetOffer, plan_budget_upgrades
-from poe2brain.trade import (
-    parse_clipboard_item,
-    parsed_item_to_pob2_text,
-    split_multi_item_clipboard_dump,
-)
-from poe2brain.trade.budget_offers import CN_PLAN_HINT, discover_budget_offers
+from poe2brain.models.trade import BudgetObjective, BudgetOffer
+
+if TYPE_CHECKING:
+    from poe2brain.pob import LiveSlotUpgradeReport
+
+
+def __getattr__(name: str) -> Any:
+    if name == "split_multi_item_clipboard_dump":
+        from poe2brain.trade.item_parser import split_multi_item_clipboard_dump
+
+        return split_multi_item_clipboard_dump
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def execute_find_upgrades(
@@ -117,6 +121,9 @@ def execute_plan_upgrades(
     objective: BudgetObjective = "dps",
     league: str = DEFAULT_LEAGUE,
 ) -> dict[str, Any]:
+    from poe2brain.pob.budget import plan_budget_upgrades
+    from poe2brain.trade.budget_offers import CN_PLAN_HINT, discover_budget_offers
+
     ex_budgets = _resolve_plan_budgets_exalted(budgets, league=league)
     if offers is None:
         if not equip_slots:
@@ -424,6 +431,8 @@ def poe2_parse_item(item_text: str) -> dict[str, Any]:
     """Parse PoE2 Ctrl+C / Ctrl+Alt+C clipboard text into ParsedItem plus PoB2-ready item text."""
 
     def _run() -> dict[str, Any]:
+        from poe2brain.trade.item_parser import parse_clipboard_item, parsed_item_to_pob2_text
+
         parsed = parse_clipboard_item(item_text)
         out = parsed.model_dump(mode="json")
         out["pob_item_text"] = parsed_item_to_pob2_text(parsed)
@@ -524,6 +533,8 @@ def execute_triage_dump(
     live_trade: bool = True,
     league: str = DEFAULT_LEAGUE,
 ) -> dict[str, Any]:
+    from poe2brain.trade.item_parser import split_multi_item_clipboard_dump
+
     split_list = split_multi_item_clipboard_dump(items)
     report = common.get_trade_advisor().triage_clipboard_dump(
         split_list,

@@ -106,13 +106,6 @@ class StatRollRange(Poe2Model):
     max: float
 
 
-class PriceAmount(Poe2Model):
-    amount: float
-    currency: str
-    exalted_equiv: float | None = None
-    divine_equiv: float | None = None
-
-
 class UpdateStatus(Poe2Model):
     checked_at: str | None = None
     latest_version: str | None = None

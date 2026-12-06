@@ -9,6 +9,25 @@ from pydantic import Field
 from poe2brain.config import POE2_PATCH
 from poe2brain.models.common import Poe2Model
 
+POE2_STASH_REGEX_MAX_CHARS: int = 250
+RegexDomain = Literal[
+    "auto",
+    "item",
+    "equipment",
+    "vendor",
+    "waystone",
+    "tablet",
+    "relic",
+    "jewel",
+    "flask",
+    "charm",
+    "gem",
+    "stash",
+]
+RelicToolMode = Literal["plan", "pack", "inspect"]
+TabletBudget = Literal["starter", "mid", "juice"]
+TabletToolMode = Literal["plan", "inspect", "regex"]
+
 MechanicVerifyStatus = Literal["verified", "conflict", "static_only"]
 
 

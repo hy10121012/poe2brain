@@ -5,7 +5,6 @@ from __future__ import annotations
 import atexit
 import json
 import os
-import queue
 import selectors
 import signal
 import socket
@@ -18,7 +17,10 @@ import zlib
 from collections import OrderedDict, deque
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, TextIO
+from typing import TYPE_CHECKING, Any, TextIO
+
+if TYPE_CHECKING:
+    import queue
 
 from poe2brain.config import (
     REPO_ROOT,
@@ -175,6 +177,11 @@ class SlotSummaryCache:
                     del self._entries[k]
             self._slot_tags[slot] = tag
 
+    def get_slot_tag(self, slot: str, *, epoch: int = 0) -> str | None:
+        with self._lock:
+            self._sync_epoch_locked(epoch)
+            return self._slot_tags.get(slot)
+
     def clear_all(self) -> None:
         with self._lock:
             self._entries.clear()
@@ -211,13 +218,6 @@ class SlotHistoryStore:
                 del u_stack[: len(u_stack) - self.max_depth]
             self._redo[slot] = []
             return len(u_stack), 0
-
-    def peek_undo(self, slot: str) -> str | None:
-        with self._lock:
-            u_stack = self._undo.get(slot)
-            if not u_stack:
-                return None
-            return zlib.decompress(u_stack[-1]).decode("utf-8")
 
     def pop_undo(self, slot: str, current_xml: str) -> tuple[str, int, int] | None:
         cur_z = zlib.compress(current_xml.encode("utf-8"), level=6)
@@ -713,6 +713,8 @@ class Pob2Bridge:
     def _readline_with_timeout(self, proc: subprocess.Popen[str], timeout: float) -> str:
         assert proc.stdout is not None
         if os.name == "nt":
+            import queue
+
             if self._win_read_queue is None:
                 out_q: queue.Queue[tuple[str | None, BaseException | None]] = queue.Queue(maxsize=1)
                 self._win_read_queue = out_q

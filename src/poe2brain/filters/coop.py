@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Mapping, Sequence
+from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -187,6 +188,32 @@ def _infer_class_armour_tags(hint: str) -> list[str]:
     return ["int_armour", "dex_armour", "str_armour"]
 
 
+@lru_cache(maxsize=4)
+def _load_live_base_rows(
+    db_path_str: str,
+) -> tuple[tuple[str, str, int, tuple[str, ...]], ...]:
+    """Read and cache live base_items rows from static gamedata SQLite once per DB path."""
+    con = sqlite3.connect(f"file:{db_path_str}?mode=ro", uri=True)
+    try:
+        rows: list[tuple[str, str, int, tuple[str, ...]]] = []
+        for name, ic_id, drop_lvl, tags_json in con.execute(
+            "SELECT name, item_class, drop_level, tags_json FROM base_items WHERE is_live_poe2 = 1"
+        ):
+            if not name:
+                continue
+            rows.append(
+                (
+                    str(name),
+                    str(ic_id or ""),
+                    int(drop_lvl or 1),
+                    tuple(json.loads(tags_json or "[]")),
+                )
+            )
+        return tuple(rows)
+    finally:
+        con.close()
+
+
 def _build_filter_context_from_parts(
     *,
     class_name: str | None,
@@ -207,16 +234,9 @@ def _build_filter_context_from_parts(
     weapon_classes: list[str] = []
     offhand_classes: list[str] = []
 
-    con = sqlite3.connect(f"file:{get_gamedata_db_path()}?mode=ro", uri=True)
-    try:
-        base_to_ic = {
-            name: ic
-            for name, ic in con.execute(
-                "SELECT name, item_class FROM base_items WHERE is_live_poe2 = 1"
-            )
-        }
-    finally:
-        con.close()
+    base_to_ic = {
+        name: ic_id for name, ic_id, _, _ in _load_live_base_rows(str(get_gamedata_db_path()))
+    }
 
     for raw_bname in raw_base_names:
         bname = str(raw_bname or "").strip()
@@ -418,34 +438,26 @@ def _query_top_bases_for_context(
     weapons_by_fc: dict[str, dict[str, int]] = {fc: {} for fc in ordered_weapon_fcs}
     armours_by_slot_tag: dict[tuple[str, str], dict[str, int]] = {}
 
-    con = sqlite3.connect(f"file:{get_gamedata_db_path()}?mode=ro", uri=True)
-    try:
-        for name, ic_id, drop_lvl, tags_json in con.execute(
-            "SELECT name, item_class, drop_level, tags_json FROM base_items WHERE is_live_poe2 = 1"
+    for name, ic_id, dl, tags_tuple in _load_live_base_rows(str(get_gamedata_db_path())):
+        if (
+            name in index.dormant_or_removed_basetypes
+            or name.startswith(("Runeforged ", "Runemastered "))
         ):
-            if (
-                not name
-                or name in index.dormant_or_removed_basetypes
-                or name.startswith(("Runeforged ", "Runemastered "))
-            ):
-                continue
-            fc = to_filter_class(ic_id, index)
-            if not fc:
-                continue
-            dl = int(drop_lvl or 1)
-            if fc in target_weapon_fcs:
-                prev_dl = weapons_by_fc[fc].get(name, -1)
-                if dl > prev_dl:
-                    weapons_by_fc[fc][name] = dl
-            elif fc in ARMOUR_FILTER_CLASSES and dl >= 60:
-                tags = set(json.loads(tags_json or "[]"))
-                matched_t = [t for t in ordered_tags if t in tags]
-                for mt in matched_t:
-                    slot_bucket = armours_by_slot_tag.setdefault((fc, mt), {})
-                    if dl > slot_bucket.get(name, -1):
-                        slot_bucket[name] = dl
-    finally:
-        con.close()
+            continue
+        fc = to_filter_class(ic_id, index)
+        if not fc:
+            continue
+        if fc in target_weapon_fcs:
+            prev_dl = weapons_by_fc[fc].get(name, -1)
+            if dl > prev_dl:
+                weapons_by_fc[fc][name] = dl
+        elif fc in ARMOUR_FILTER_CLASSES and dl >= 60:
+            tags = set(tags_tuple)
+            matched_t = [t for t in ordered_tags if t in tags]
+            for mt in matched_t:
+                slot_bucket = armours_by_slot_tag.setdefault((fc, mt), {})
+                if dl > slot_bucket.get(name, -1):
+                    slot_bucket[name] = dl
 
     per_fc_lists: list[list[str]] = []
     for fc in ordered_weapon_fcs:

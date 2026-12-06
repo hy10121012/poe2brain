@@ -39,9 +39,9 @@
 
 | 玩家 / AI 常见痛点 | 直接问普通 AI / 手工查表 | 用 `poe2brain` (`Patch 0.5.5`) |
 | :--- | :--- | :--- |
-| **拿流放 1 规则套流放 2** | 瞎编 75% 格挡、工艺台、已删除通货 | **离线 SQLite + FTS5 真值库**：769 条官方弹窗、54 条防幻觉铁律、23 升华，**支持中文直接搜** |
-| **抄到「PoB 战神」水货 BD** | 只看勾满药剂/满感电的虚假面板 | **本地后台真跑 PoB2**：一键**去水审计 (`pob audit`)**（含怒火锤炼/召唤契约等条件辅助与虚高攻速预警）+ 前 5 项配装瓶颈 |
-| **想找冷门高伤高速黑马 BD** | 榜一全是天价镜子装或烂大街 Meta | **每日自动去水更新的实时 BD 索引**（GitHub Actions 滚动发布 + 本地 SQLite 缓存）：一句 `--preset sleeper` 1 秒算出真实 DPS × 移速 × 稀有度黑马榜 |
+| **拿流放 1 规则套流放 2** | 瞎编 75% 格挡、工艺台、已删除通货 | **离线 SQLite + FTS5 真值库**：769 条官方弹窗、57 条防幻觉铁律、23 升华，**支持中文直接搜** |
+| **抄到「PoB 战神」水货 BD** | 只看勾满药剂/满感电的虚假面板 | **本地后台真跑 PoB2**：一键**真实攻坚面板体检 (`pob audit`)**（含怒火锤炼/召唤契约等条件辅助与虚高攻速预警）+ 前 5 项配装瓶颈 |
+| **想找冷门高伤高速黑马 BD** | 榜一全是天价镜子装或烂大街 Meta | **每日自动实算更新的实时 BD 索引**（GitHub Actions 滚动发布 + 本地 SQLite 缓存）：一句 `--preset sleeper` 1 秒算出真实 DPS × 移速 × 稀有度黑马榜 |
 | **市集挑装备全靠眼看拍脑袋** | 看不出哪把底子打满品质符文后提升最大 | 按你当前 **PoB2 真实边际权重** 搜市集，自动模拟补满 **20% 品质 + 符文** 再按真实 DPS/EHP 性价比排序 |
 | **做装靠感觉容易血本无归** | 不懂 0.5.5 阶梯通货等级下限与词池互斥 | **精确条件词池 MDP + 蒙特卡洛 (`p50`/`p80`/`p95`)**，直接算出「自己做 vs 市集买」谁更赚 |
 | **过滤器漏底材或进游戏直接报错** | `MapTier` / `Expert` 基底写错崩溃，或漏掉 82 物等/超凡工艺底材 | **7 类崩溃自校验编译器 + NeverSink 自动修复**：实时物价分层、绑定 PoB2 抓 82 物等/超凡底材、中英文语音播报 |
@@ -51,7 +51,7 @@
 
 ## 准确率实测：接入 `poe2brain` 前后对比
 
-我们构建了开源可复现的 **22 题 / 75 项核验** 离线基准测试 **[`PoE2Bench-0.5.5`](benchmarks/README.md)**，覆盖全部六大模块（0.5.5 核心机制、中英文升华与国服剪贴板、做装条件词池精算、异界与 50 字符引路石正则、无头 PoB2 去水/合法 6 连换辅助/HC 审计/符文配平/假设沙盒、过滤器崩溃校验）。两组测试使用**完全相同的旗舰模型（`gpt-6.2-astra`）**、均关闭联网搜索，并向无工具基线组完整提供解码后的明文 PoB2 `.xml`、`.filter` 与剪贴板样本文件：
+我们构建了开源可复现的 **22 题 / 75 项核验** 离线基准测试 **[`PoE2Bench-0.5.5`](benchmarks/README.md)**，覆盖全部六大模块（0.5.5 核心机制、中英文升华与国服剪贴板、做装条件词池精算、异界与 50 字符引路石正则、无头 PoB2 真实面板体检/合法 6 连换辅助/HC 审计/符文配平/假设沙盒、过滤器崩溃校验）。两组测试使用**完全相同的旗舰模型（`gpt-6.2-astra`）**、均关闭联网搜索，并向无工具基线组完整提供解码后的明文 PoB2 `.xml`、`.filter` 与剪贴板样本文件：
 
 | 评测指标（同模型 `gpt-6.2-astra`，零联网搜索） | 未接入 `poe2brain` | 接入 `poe2brain` | 提升幅度 |
 | :--- | :---: | :---: | :---: |
@@ -67,7 +67,7 @@
 | **Q09** | `82` 物等稀有 `Warmonger Bow` 裸点高阶崇高 vs 完美崇高出 T1 `% 物理伤害`（权重 25）的精确概率与期望次数？ | ❌ 无法计算 0.5.5 词池总权重，只能给符号公式 | ✅ **精确词池精算：**高阶 `40,482`（`0.0618%`，`1,619.3` 次）vs 完美 `24,782`（`0.1009%`，`991.3` 次，`1.634×`） |
 | **Q10** | `0/2/4/6` 词缀引路石复活次数、碑牌放哪、0.5 三位异界大师叫什么，以及 0.5.5 `Sacred Blooms` 生成什么？ | ❌ 把 0 词缀复活误说成 `6` 次，且答不出三位异界大师与 Sacred Blooms | ✅ **`5/4/2/0` 次复活**、碑牌直插地图仪、**`Jado / Hilda / Doryani`**（同启 1 位）、生成**翠绿荒林 / 灵体** |
 | **Q12** | 为 CI 能量护盾 BD 编译一条 `<=50` 字符的 PoE2 仓库排除正则（避开全部 6 条致命词缀） | ❌ 把 `!` 写进引号内（`"!m player r\|..."`），游戏内失效 | ✅ **`!"buil\|ever\|of l\|pene\|weak\|player r"`**（**36 字符**，6/6 致命词缀 `0` 漏报、`0` 误伤） |
-| **Q17** | 针对已插满 5/5 辅助的亚马逊冰箭 BD，在**去水攻坚配置**下找出最弱辅助并给出合法 6 连最优替换 + 验证智力需求 | ❌ 无法算出最弱辅助、合法替换 DPS 或重算后的智力需求 | ✅ 自动替换最弱 #4 **`Stoicism II`** → **`Hit and Run`**（`121,674 → 170,344`，**`+40.0%`**）；#2 `Elemental Focus`（`+23.98%`，满足属性需求） |
+| **Q17** | 针对已插满 5/5 辅助的亚马逊冰箭 BD，在**可持续攻坚配置**下找出最弱辅助并给出合法 6 连最优替换 + 验证智力需求 | ❌ 无法算出最弱辅助、合法替换 DPS 或重算后的智力需求 | ✅ 自动替换最弱 #4 **`Stoicism II`** → **`Hit and Run`**（`121,674 → 170,344`，**`+40.0%`**）；#2 `Elemental Focus`（`+23.98%`，满足属性需求） |
 | **Q19** | 跑离线符文/魂核配平：保留锁孔镶嵌物（Socket-bound），计算补混沌抗所需魂核数与真实换符文后的净 DPS/EHP 变化 | ❌ 套用过时的 `+7%` 塔卡蒂数值（浪费 7 颗而非 3 颗），算不出真实换装净变化 | ✅ 自动锁住 **`Kolr's Hunt`**（`11/12` 可覆盖孔），**3 颗 `Soul Core of Tacati`**（`21% → 60%` 混抗），实测净变化 **`-43,108 DPS / +2,017 EHP`**，离线成本 `null` |
 | **Q22** | `what-if` 仅关掉 `multiplierRage=0` 的精确掉伤比例 + 严格离线四倍仓分拣（`--no-live-trade`） | ❌ 心算硬除 `1.30`（算成 `-23.1%`，因漏算狂战/怒气效果误差近 9.5 个百分点） | ✅ 精确算出 **`237,993 → 160,418 (-32.6%)`**；离线分拣：`82` 级白法杖 `3P/3S` 空词缀，低Roll 戒指归入 `salvage_or_vendor` |
 
@@ -103,8 +103,8 @@ uv run poe2 ninja search --preset sleeper --limit 5
 
 ### 2. 像和老玩家聊天一样直接问 AI（接入 MCP 后直接复制使用）
 
-- **找黑马 BD：** *「帮我找当前赛季冷门、不要永恒时刻（Temporalis）、真实去水 DPS 高且移速快的 3 套黑马 BD，并找出它们前期最省钱的时光机过渡快照。」*
-- **给自己的号体检：** *「导入我本地 PoB2 里最新保存的 BD，跑一次去水审计告诉我最大瓶颈是什么，再在 50 崇高以内按 PoB2 权重搜市集能买到的最大武器提升。」*
+- **找黑马 BD：** *「帮我找当前赛季冷门、不要永恒时刻（Temporalis）、真实攻坚 DPS 高且移速快的 3 套黑马 BD，并找出它们前期最省钱的时光机过渡快照。」*
+- **给自己的号体检：** *「导入我本地 PoB2 里最新保存的 BD，跑一次真实面板体检告诉我最大瓶颈是什么，再在 50 崇高以内按 PoB2 权重搜市集能买到的最大武器提升。」*
 - **四倍仓一键分拣：** *「我把刚才刷图打的一堆装备 `Ctrl+C` 贴给你，按 5 崇高为界帮我分成立即秒卖、半成品值得做、赌鉴定揭秘、直接分解四堆。」*
 - **做装前先算账：** *「我想做一把 82 级法杖要 T1 法伤 + 法术技能等级，帮我算期望成本和 p80 脸黑成本，对比市集直接买划算还是自己做划算。」*
 - **防翻车刷图 + 智能语音过滤器：** *「根据我当前槽位 BD 生成一条 50 字符以内的防翻车异界引路石正则，再从 NeverSink 严格版派生一套暗黑金色、抓 82 物等/超凡底材、带中文大货语音播报的严格过滤器。」*
@@ -123,11 +123,11 @@ flowchart TB
     CLI --> CORE["Python 3.12+ 强类型核心引擎"]
     MCP --> CORE
 
-    CORE --> P1["1. 0.5.5 真值知识库<br/>中英文检索 · 23 升华<br/>50 字符引路石正则"]
-    CORE --> P2["2. 无头 PoB2 引擎<br/>去水审计 · 词缀溯源<br/>辅助扫榜 · 范围珠宝 · 假设沙盒"]
+    CORE --> P1["1. 0.5.5 真值知识库<br/>中英文检索 · 23 升华<br/>10 域通用搜索正则"]
+    CORE --> P2["2. 无头 PoB2 引擎<br/>真实面板体检 · 词缀溯源<br/>辅助扫榜 · 范围珠宝 · 假设沙盒"]
     CORE --> P3["3. 实时经济 & 市集捡漏<br/>崇高本位 · PoB2 算真提升<br/>金币复利套利 · 四倍仓分拣"]
     CORE --> P4["4. 精确做装求解器<br/>条件词池 · 蒙特卡洛成本<br/>防砸词保护 · 赚钱做装榜"]
-    CORE --> P5["5. poe.ninja 抄作业<br/>每日滚动去水索引 · 意图预设<br/>!反向排除 · 时光机过渡点"]
+    CORE --> P5["5. poe.ninja 抄作业<br/>每日滚动实算索引 · 意图预设<br/>!反向排除 · 时光机过渡点"]
     CORE --> P6["6. 0.5.5 智能过滤器工坊<br/>实时物价 · PoB2/82物等/超凡底材<br/>中英文语音播报 · 7 类报错校验"]
 ```
 
@@ -234,7 +234,7 @@ uv run poe2 wiki gem "拉基亚塔的流光"
 uv run poe2 ninja search --preset sleeper --limit 5
 uv run poe2 ninja search --ascendancy "!Gemling Legionnaire,!Deadeye" --unique "!Temporalis"
 
-# 3. 去水审计（含瓶颈诊断）+ 10D 预算 Top 3 升级处方网页工坊 / 分享卡
+# 3. 真实攻坚面板体检（含瓶颈诊断）+ 10D 预算 Top 3 升级处方网页工坊 / 分享卡
 uv run poe2 pob audit --slot main
 uv run poe2 web --port 8765 --lang zh --open
 uv run poe2 audit-card example:amazon --budget 10d --lang zh --out my_10d_card.html
@@ -254,8 +254,9 @@ uv run poe2 trade plan --slot main --offers offers.json --budget 25 --budget 100
 uv run poe2 econ arbitrage --budget 5d --gold 50000
 uv run poe2 craft profit --budget mid
 
-# 6. 生成引路石正则，从 NeverSink 的半严格版派生个人过滤器
-uv run poe2 wiki regex --slot main
+# 6. 生成 10 域通用搜索正则（装备/商店/引路石/碑牌/圣物等），从 NeverSink 半严格版派生个人过滤器
+uv run poe2 wiki regex --domain item --must "movement speed >= 30,t1-t2 chaos resistance"
+uv run poe2 wiki regex --slot main --domain waystone
 uv run poe2 filter restyle semi_strict --base-only --out my_build.filter
 # 已有过滤器可传本地 .filter 路径。以下示例在副本上调整配色
 uv run poe2 filter restyle my_build.filter --base-only --look "暗黑金色" --out my_gold.filter
@@ -273,10 +274,10 @@ uv run poe2 filter restyle my_build.filter --base-only --look "暗黑金色" --o
 | **选择区服与语言** | `poe2_init` | `poe2 init cn\|international`、`poe2 lang en\|zh-CN\|zh-TW` | 首次交互选择区服并持久化 `en`/`zh-CN`/`zh-TW` 输出语言，CLI 与 MCP 共用 |
 | **状态** | `poe2_status` | `poe2 version --json` | 检查补丁 (`0.5.5`)、数据库、无头 PoB2 就绪度与版本更新提醒（升级执行 `uv run poe2 update --cn`，完成后在客户端重开一次 MCP 开关） |
 | **知识库 (11)** | `poe2_search_knowledge`, `poe2_explain_mechanic`, `poe2_inspect_gem/base/unique/augment/ascendancy`, `poe2_meta_ladder`, `poe2_regex`, `poe2_tablet_plan`, `poe2_relic_plan` | `poe2 wiki search/mechanic/companion/gem/base/unique/augment/ascendancy/meta/regex/tablet/relic` | 中英文真值检索、23 升华、全服 Meta、通用装备/商店/引路石/碑牌/圣物/珠宝/宝石搜索正则（≤250 字符，支持词缀阶数与数值阈值）、丝克玛圣物 2D 精确拼盘 |
-| **无头 PoB2 (23)** | `poe2_pob_load/export/stats/audit/ablate/compare/hc_audit/eval_item/stat_weights/suggest_nodes/optimize_runes/calc_breakdown/supports/radius_jewels/what_if/verify/import_local/import_character/fix_gaps/spirit/tree/undo/redo` | `poe2 pob load/export/stats/audit/ablate/compare/hc-audit/eval-item/weights/nodes/runes/calc-breakdown/supports/radius-jewels/what-if/verify/import-local/import-character/fix-gaps/spirit/tree/undo/redo/daemon` | 多槽位 LRU 热守护 PoB2 计算、30 步撤销/重做、去水体检、全量/逐词缀/两两协同消融、方向断言验证 (`verify`)、单部位符文筛选、抗性/属性零成本补齐、精魂 0/1 背包、天赋轮盘/剪枝/多目标斯坦纳树与动态双武器点数审计 |
+| **无头 PoB2 (23)** | `poe2_pob_load/export/stats/audit/ablate/compare/hc_audit/eval_item/stat_weights/suggest_nodes/optimize_runes/calc_breakdown/supports/radius_jewels/what_if/verify/import_local/import_character/fix_gaps/spirit/tree/undo/redo` | `poe2 pob load/export/stats/audit/ablate/compare/hc-audit/eval-item/weights/nodes/runes/calc-breakdown/supports/radius-jewels/what-if/verify/import-local/import-character/fix-gaps/spirit/tree/undo/redo/daemon` | 多槽位 LRU 热守护 PoB2 计算、30 步撤销/重做、真实攻坚面板体检、全量/逐词缀/两两协同消融、方向断言验证 (`verify`)、单部位符文筛选、抗性/属性零成本补齐、精魂 0/1 背包、天赋轮盘/剪枝/多目标斯坦纳树与动态双武器点数审计 |
 | **经济搬砖 (5)** | `poe2_currency_price`, `poe2_market_scan`, `poe2_boss_ev`, `poe2_farming_strategy`, `poe2_scan_arbitrage` | `poe2 econ price/scan/bosses/farming/arbitrage` | 崇高本位实时物价、赛季初/终局异界搬砖与大师策略、门票收益比、精确金币税感知套利与复利阶梯 |
 | **市集估价 (6)** | `poe2_parse_item`, `poe2_price_check`, `poe2_triage_dump`, `poe2_trade_link`, `poe2_find_upgrades`, `poe2_plan_upgrades` | `poe2 trade parse/check/triage/link/upgrades/plan` | 中英文 `Ctrl+C` 解析、实时估价与异常压价检测、四倍仓分拣、全场景市集链接自动生成（支持 AND/COUNT/WEIGHT/NOT 与三点伤等预设）、PoB2 真实提升捡漏、多档预算整套配装。[自选报价文件示例](.agents/skills/poe2brain/references/trade-economy.md#multi-slot-budget-plans) |
-| **做装求解 (6)** | `poe2_craft_odds`, `poe2_craft_plan`, `poe2_craft_omens`, `poe2_scan_craft_profit`, `poe2_craft_next`, `poe2_craft_sweetspot` | `poe2 craft odds/plan/omens/profit/next/sweetspot` | 精确 Bellman 做装求解（支持 `--auto-target-slot`）、预兆覆盖表、半成品下一步与止损、最佳物等甜点、高利润榜 |
+| **做装求解 (6)** | `poe2_craft_odds`, `poe2_craft_plan`, `poe2_craft_omens`, `poe2_scan_craft_profit`, `poe2_craft_next`, `poe2_craft_sweetspot` | `poe2 craft odds/plan/plan-v2/omens/profit/next/sweetspot` | 精确 MDP / Hypergraph SSP v2 做装求解（支持 `--auto-target-slot`、`--flex`、`--jackpot`）、预兆覆盖表、半成品下一步与止损、最佳物等甜点、高利润榜 |
 | **poe.ninja (3)** | `poe2_ninja_snapshots`, `poe2_ninja_search`, `poe2_ninja_character` | `poe2 ninja snapshots/search/character` | 全服快照、`--preset` 黑马/开荒/速刷检索、`!反向过滤`、时光机低预算过渡点探测 |
 | **过滤器工坊 (5)** | `poe2_filter_presets`, `poe2_filter_generate`, `poe2_filter_restyle`, `poe2_filter_validate`, `poe2_filter_heal` | `poe2 filter presets/restyle/generate/validate/heal` | 实时物价分层、PoB2/82物等/超凡底材、中英文语音播报、NeverSink 自动修复、7 类报错校验（含可选色盲/夜间模式） |
 
@@ -290,15 +291,15 @@ uv run poe2 filter restyle my_build.filter --base-only --look "暗黑金色" --o
 
 | 功能模块 | 国际服 | 国服（腾讯服） | 说明 |
 | :--- | :---: | :---: | :--- |
-| **本地 PoB2 算伤 / 去水审计 / 切武器检查 / 符文选配** | ✅ | ✅ | 纯本地离线计算，直接读电脑里的 PoB2 存档 |
-| **0.5.5 中英文机制真值库 & 引路石/圣物/碑牌正则** | ✅ | ✅ | 内置中文检索，≤50 字符搜索正则直接粘进仓库 |
+| **本地 PoB2 算伤 / 攻坚面板体检 / 切武器检查 / 符文选配** | ✅ | ✅ | 纯本地离线计算，直接读电脑里的 PoB2 存档 |
+| **0.5.5 中英文机制真值库 & 10 域通用搜索正则** | ✅ | ✅ | 内置中文检索，≤250 字符（≤50 紧凑模式）搜索正则直接粘进仓库/商店 |
 | **国服中文剪贴板解析（含带空格 `稀 有 度:`）** | ✅ | ✅ | 支持直接 `Ctrl+C` 复制国服装备做解析与词缀评估 |
 | **0.5.5 物品过滤器** | ✅ | 本地文件 | 以现用过滤器或 NeverSink 为底稿，另存并校验；在国服客户端的过滤器目录选择副本，检查加载结果与音效 |
 | **精确做装词池概率 & 防砸词规划 (`craft odds/plan`)** | ✅ | ✅ | 离线计算概率与步骤。国服成本显示版本参考价，实际价格由玩家在国服市集核对 |
 | **实时市集按 PoB2 搜提升 & `poe.ninja` 榜单** | ✅ | ⏳ 评估中 | 目前接入国际服公开只读接口；国服实时物价后续视零 Cookie 合规接口可行性持续跟进 |
 
 - **1.0 正式版跟进计划：** 离线数据库构建管线与无头 PoB2 引擎均为自动化更新结构；1.0 解包数据与 PoB2 天赋树发布后会第一时间同步升级。
-- **近期路线图：** 多点天赋树路径自动优化（目前支持单点/短路径推荐与可控蜕变/妄想症选孔）、按赛季实时物价自动刷新过滤器分级。
+- **近期路线图：** 按赛季实时物价自动刷新过滤器分级、持续深化国服只读数据生态适配。
 
 ---
 

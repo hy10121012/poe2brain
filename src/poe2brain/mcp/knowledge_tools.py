@@ -18,17 +18,14 @@ from poe2brain.config import (
     set_game_realm,
     set_preferred_language,
 )
-from poe2brain.knowledge import (
+from poe2brain.mcp import common
+from poe2brain.models.knowledge import (
     POE2_STASH_REGEX_MAX_CHARS,
     RegexDomain,
     RelicToolMode,
     TabletBudget,
     TabletToolMode,
-    build_poe2_regex,
-    run_relic_tool,
-    run_tablet_tool,
 )
-from poe2brain.mcp import common
 
 
 @common._mcp_tool
@@ -51,7 +48,7 @@ def poe2_status() -> dict[str, Any]:
         status = common.collect_engine_status()
         upd = status.update
         if upd and upd.should_notify and upd.latest_version and not upd.patch_outdated:
-            from poe2brain.setup_tools import mark_update_notified
+            from poe2brain.setup.updater import mark_update_notified
 
             mark_update_notified(upd.latest_version)
         return status.model_dump(mode="json")
@@ -337,6 +334,8 @@ def execute_regex(
     elif test_items:
         test_list = [str(x).strip() for x in test_items if str(x).strip()]
 
+    from poe2brain.knowledge.regex import build_poe2_regex
+
     result = build_poe2_regex(
         domain=domain,
         preset=preset,
@@ -413,54 +412,40 @@ def poe2_meta_ladder(
 def poe2_regex(
     domain: Annotated[
         RegexDomain,
-        Field(
-            description=(
-                "Target domain (auto-inferred when omitted): auto, item, vendor, waystone, "
-                "tablet, relic, jewel, flask, charm, gem, stash."
-            )
-        ),
+        Field(description="auto|item|vendor|waystone|tablet|relic|jewel|flask|charm|gem|stash"),
     ] = "auto",
     preset: Annotated[
         str | None,
-        Field(
-            description=(
-                "Optional preset name (set list_presets=True to list all; omit for custom)."
-            )
-        ),
+        Field(description="Preset name (list_presets=True to list all)."),
     ] = None,
     must_match: Annotated[
         list[str] | str | None,
         Field(
             description=(
-                "AND clauses (all must match). Accepts mod names, EN/ZH shorthands, numeric bounds "
-                "('movement speed >= 30', '+4 spell skills', 'pack size >= 6'), SQLite mod tiers "
-                "('t1-t2 chaos resistance', 't1 maximum life'), header checks, or raw 're:...'."
+                "AND clauses: mod/EN/ZH names, bounds ('ms >= 30', '+4 spell skills'), "
+                "tiers ('t1 chaos resistance'), or 're:...'."
             )
         ),
     ] = None,
     any_match: Annotated[
         list[str] | str | None,
-        Field(description="OR clauses (at least one must match; same syntax as must_match)."),
+        Field(description="OR clauses (same syntax as must_match)."),
     ] = None,
     exclude: Annotated[
         list[str] | str | None,
-        Field(description='NOT clauses compiled into PoE2 !"..." exclusion; same syntax.'),
+        Field(description='NOT clauses (!"..." exclusion; same syntax).'),
     ] = None,
     item_class: Annotated[
         list[str] | str | None,
-        Field(description="Item classes/slots (e.g. ['Boots'], ['Rings','Amulets'], ['Wands'])."),
+        Field(description="Item classes/slots (e.g. Boots, Rings, Wands)."),
     ] = None,
     base_name: Annotated[
         list[str] | str | None,
-        Field(
-            description=(
-                "Base names (e.g. ['Breach Precursor Tablet'], ['Urn Relic'], ['Sapphire'])."
-            )
-        ),
+        Field(description="Base names (e.g. Breach Precursor Tablet, Urn Relic)."),
     ] = None,
     rarity: Annotated[
         list[str] | str | None,
-        Field(description="Item rarities: normal, magic, rare, unique."),
+        Field(description="normal|magic|rare|unique"),
     ] = None,
     min_ilvl: int | None = None,
     max_ilvl: int | None = None,
@@ -493,17 +478,11 @@ def poe2_regex(
     max_gem_level: int | None = None,
     avoid_hazards: Annotated[
         bool,
-        Field(
-            description="Opt-in Waystone hazard exclusions (leave False unless requested)."
-        ),
+        Field(description="Opt-in Waystone hazard exclusions."),
     ] = False,
     archetypes: Annotated[
         list[str] | str | None,
-        Field(
-            description=(
-                "Opt-in Waystone hazard archetypes (es_ci, mana_heavy, leech, crit, evasion)."
-            )
-        ),
+        Field(description="Hazard archetypes: es_ci|mana_heavy|leech|crit|evasion."),
     ] = None,
     slot: str | None = None,
     include_dangerous: bool = False,
@@ -511,7 +490,7 @@ def poe2_regex(
     round_down_10: bool = False,
     test_items: Annotated[
         list[str] | str | None,
-        Field(description="Optional Ctrl+C item tooltip(s) to verify against compiled regex."),
+        Field(description="Ctrl+C item tooltip(s) to test against regex."),
     ] = None,
     list_presets: bool = False,
 ) -> dict[str, Any]:
@@ -582,6 +561,8 @@ def execute_tablet_plan(
     preset: str | None = None,
     max_chars: int = 50,
 ) -> dict[str, Any]:
+    from poe2brain.knowledge.tablet import run_tablet_tool
+
     report = run_tablet_tool(
         mode=mode,
         goal=goal,
@@ -646,6 +627,8 @@ def execute_relic_plan(
     relic: str | None = None,
     max_chars: int = 50,
 ) -> dict[str, Any]:
+    from poe2brain.knowledge.relic import run_relic_tool
+
     report = run_relic_tool(
         mode=mode,
         goal=goal,

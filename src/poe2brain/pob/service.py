@@ -513,7 +513,7 @@ class BuildService:
             self.bridge.call("load_ggg_build", params)
         else:
             from poe2brain.ninja.xml_inspector import decode_pob2_code_to_xml
-            from poe2brain.pob.cn import normalize_export_item_modifiers
+            from poe2brain.pob.poe2db_export import normalize_export_item_modifiers
 
             xml = normalize_export_item_modifiers(decode_pob2_code_to_xml(stripped))
             self.bridge.call("load_build_xml", {**params, "xml": xml, "name": inferred_name})

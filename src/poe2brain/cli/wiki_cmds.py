@@ -9,10 +9,13 @@ import typer
 
 from poe2brain.cli.common import JsonOpt, _read_item_input, _run_cli, console
 from poe2brain.config import DEFAULT_LEAGUE
-from poe2brain.knowledge.regex.presets import RegexDomain
-from poe2brain.knowledge.regex.syntax import POE2_STASH_REGEX_MAX_CHARS
-from poe2brain.knowledge.relic import RelicToolMode
-from poe2brain.knowledge.tablet import TabletBudget, TabletToolMode
+from poe2brain.models.knowledge import (
+    POE2_STASH_REGEX_MAX_CHARS,
+    RegexDomain,
+    RelicToolMode,
+    TabletBudget,
+    TabletToolMode,
+)
 
 _LOCAL_KNOWLEDGE_SVC: Any = None
 

@@ -1953,3 +1953,45 @@ def test_pob_audit_skill_group_and_cn_auto_lang_e2e(
     assert cn_stats["names_zh"]["skill"]["Spark"] == "电球"
     assert cn_stats["names_zh"]["ascendancy"]["Stormweaver"] == "风暴编织者"
     assert "_runtime_notices" not in cn_stats
+
+
+def test_cli_translate_entity_and_srt(tmp_path: Path) -> None:
+    import json
+
+    from typer.testing import CliRunner
+
+    from poe2brain.cli import app
+
+    runner = CliRunner()
+    res = runner.invoke(app, ["translate", "鹰隼雕像", "--to", "en,zh-TW", "--json"])
+    assert res.exit_code == 0, res.output
+    data = json.loads(res.stdout)
+    assert data["mode"] == "entity"
+    assert data["translations"]["en"] == "Hawk Idol"
+    assert data["translations"]["zh-TW"]
+
+    srt = tmp_path / "sample.srt"
+    srt.write_text(
+        "1\n00:00:01,000 --> 00:00:03,000\n流放之路2用神圣石买鹰隼雕像\n",
+        encoding="utf-8",
+    )
+    out_srt = tmp_path / "out.srt"
+    res2 = runner.invoke(
+        app,
+        [
+            "translate",
+            "--file",
+            str(srt),
+            "--from",
+            "zh-CN",
+            "--to",
+            "zh-TW",
+            "--output",
+            str(out_srt),
+            "--json",
+        ],
+    )
+    assert res2.exit_code == 0, res2.output
+    written = out_srt.read_text(encoding="utf-8")
+    assert "00:00:01,000 --> 00:00:03,000" in written
+    assert "流亡黯道" in written or "神聖石" in written

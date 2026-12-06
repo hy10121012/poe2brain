@@ -11,7 +11,6 @@ from typing import Any, Literal
 from poe2brain.config import CN_IMPORT_HELP, DEFAULT_LEAGUE, GameRealm, get_game_realm
 from poe2brain.knowledge.zh_aliases import BuildLanguage
 from poe2brain.mcp import common
-from poe2brain.ninja import decode_pob2_code_to_xml
 
 
 @common._mcp_tool
@@ -668,7 +667,8 @@ def execute_pob_import_character(
                 raise ValueError("Provide oauth_callback URL or code when oauth_action='complete'.")
             return oauth.complete_login(oauth_callback).model_dump(mode="json")
 
-    from poe2brain.pob.cn import cn_export_name, wegame_share_code
+    from poe2brain.pob.poe2db_export import cn_export_name
+    from poe2brain.pob.wegame import wegame_share_code
 
     is_cn_url = bool(
         character_name
@@ -683,6 +683,8 @@ def execute_pob_import_character(
             if not (wegame_share_code(source) or cn_export_name(source)):
                 raise ValueError(CN_IMPORT_HELP)
         else:
+            from poe2brain.ninja.xml_inspector import decode_pob2_code_to_xml
+
             try:
                 source = decode_pob2_code_to_xml(source)
             except ValueError:

@@ -1475,3 +1475,272 @@ def test_single_securable_listing_defends_against_whisper_lowballs_and_gold_fee(
         assert whisper_only.recommended_market_value_exalted == whisper_only.estimated_exalted
     finally:
         client.close()
+
+
+def test_economy_bosses_drop_tables_warnings_and_ev_math() -> None:
+    from poe2brain.models.trade import CurrencyQuote
+    from poe2brain.trade import economy_bosses, economy_sources
+
+    assert len(economy_bosses.ENDGAME_BOSS_SPECS) == 7
+    assert (
+        economy_bosses.drop_pricing_note("Prism of Belief", is_variable_roll=True)
+        == economy_bosses.VARIABLE_ROLL_FLOOR_WARNING
+    )
+    assert (
+        economy_bosses.drop_pricing_note("Temporalis", is_variable_roll=False)
+        == economy_bosses.TEMPORALIS_NO_HIT_NOTE
+    )
+    assert (
+        economy_bosses.drop_pricing_note("Sacred Flame", is_variable_roll=False)
+        == economy_bosses.STANDARD_UNIQUE_QUOTE_NOTE
+    )
+
+    prices_ex: dict[str, float] = {
+        "Djinn Barya": 50.0,
+        "Against the Darkness": 1000.0,
+        "Temporalis": 250000.0,
+        "Breachstone": 200.0,
+        "Controlled Metamorphosis": 900.0,
+        "Hand of Wisdom and Action": 1800.0,
+    }
+
+    def _fake_price(name: str) -> CurrencyQuote | None:
+        val = prices_ex.get(name)
+        if val is None:
+            return None
+        return CurrencyQuote(
+            id=economy_sources.normalize_market_slug(name),
+            name=name,
+            category="unique",
+            league="Forbidden Rites",
+            exalted=val,
+            divine=val / 450.0,
+            source="test",
+        )
+
+    rep = economy_bosses.calculate_boss_ev(
+        "Forbidden Rites",
+        divine_exalted=450.0,
+        get_price_fn=_fake_price,
+    )
+    assert rep["league"] == "Forbidden Rites"
+    assert rep["divine_exalted"] == 450.0
+    by_id = {e["id"]: e for e in rep["encounters"]}
+
+    sekhema = by_id["sekhema_zarokh"]
+    assert sekhema["top_standard_drop"] == "Against the Darkness"
+    assert sekhema["jackpot_to_ticket_ratio"] == 20.0
+    notes = {d["name"]: d["pricing_note"] for d in sekhema["chase_drops"]}
+    assert notes["Against the Darkness"] == economy_bosses.VARIABLE_ROLL_FLOOR_WARNING
+    assert notes["Temporalis"] == economy_bosses.TEMPORALIS_NO_HIT_NOTE
+
+    filtered = economy_bosses.calculate_boss_ev(
+        "Forbidden Rites",
+        divine_exalted=450.0,
+        get_price_fn=_fake_price,
+        encounter="breach",
+    )
+    assert [e["id"] for e in filtered["encounters"]] == ["xesht_breach"]
+    assert filtered["encounters"][0]["jackpot_to_ticket_ratio"] == 9.0
+
+
+def test_economy_sources_reliquary_disambiguation_and_sanitization() -> None:
+    import pytest
+
+    from poe2brain.models.trade import CurrencyQuote
+    from poe2brain.trade import economy_sources
+
+    with pytest.raises(ValueError, match="stash"):
+        economy_sources.build_ninja_url(
+            "https://poe.ninja/poe2/api", "/economy/stash/current/currency/overview"
+        )
+
+    snap = economy_sources._build_league_snapshot(
+        league="Forbidden Rites",
+        fetched_at=1000.0,
+        scout_refs=[
+            {"ApiId": "exalted", "RelativePrice": 1.0},
+            {"ApiId": "chaos", "RelativePrice": 36.0},
+            {"ApiId": "divine", "RelativePrice": 450.0},
+        ],
+        scout_items=[
+            {
+                "ItemId": 1,
+                "CategoryApiId": "jewel",
+                "ApiId": None,
+                "Name": "Against the Darkness",
+                "Type": "Time-Lost Diamond",
+                "Text": "Against the Darkness Time-Lost Diamond",
+                "CurrentPrice": 1800.0,
+            },
+            {
+                "ItemId": 2,
+                "CategoryApiId": "vaultkeys",
+                "ApiId": "against-the-darkness",
+                "Name": None,
+                "Text": "Zarokh's Reliquary Key: Against the Darkness",
+                "CurrentPrice": 90000.0,
+            },
+            {
+                "ItemId": 3,
+                "CategoryApiId": "currency",
+                "ApiId": "transmutation-shard",
+                "Text": "Transmutation Shard",
+                "CurrentPrice": 500.0,
+            },
+        ],
+        ninja_payloads={
+            "Currency": {
+                "core": {"primary": "divine", "rates": {"exalted": 450.0, "chaos": 12.5}},
+                "lines": [
+                    {"id": "divine", "primaryValue": 1.0, "volumePrimaryValue": 1000.0},
+                    {"id": "chaos", "primaryValue": 0.08, "volumePrimaryValue": 500.0},
+                    {
+                        "id": "prismatic-alloy",
+                        "primaryValue": 0.02 / 450.0,
+                        "volumePrimaryValue": 0.01,
+                    },
+                ],
+                "items": [
+                    {"id": "divine", "name": "Divine Orb"},
+                    {"id": "chaos", "name": "Chaos Orb"},
+                    {"id": "prismatic-alloy", "name": "Prismatic Alloy"},
+                ],
+            }
+        },
+    )
+
+    assert snap.entries_by_id["against-the-darkness"].category == "jewel"
+    assert snap.entries_by_id["against-the-darkness"].quote is not None
+    assert snap.entries_by_id["against-the-darkness"].quote.exalted == pytest.approx(1800.0)
+    assert snap.entries_by_id["transmutation-shard"].quote is None
+
+    bulk = economy_sources.sanitize_bulk_crafting_prices(snap)
+    assert bulk["prismatic-alloy"] is not None
+    assert bulk["prismatic-alloy"].exalted == pytest.approx(25.0)
+    assert bulk["recombinator"] is None
+
+    anomalies: list[str] = []
+    sanitized = economy_sources.sanitize_crafting_quotes(
+        {
+            "omen-of-whittling": CurrencyQuote(
+                id="omen-of-whittling",
+                name="Omen of Whittling",
+                category="ritual",
+                exalted=0.5,
+                volume_primary=0.01,
+            ),
+            "aug": CurrencyQuote(
+                id="aug",
+                name="Orb of Augmentation",
+                category="currency",
+                exalted=20.0,
+                volume_primary=0.02,
+            ),
+        },
+        reference_prices={"Omen of Whittling": 180.0, "Orb of Augmentation": 0.2},
+        anomalies=anomalies,
+        include_required_slugs=False,
+    )
+    assert sanitized["omen-of-whittling"] is not None
+    assert sanitized["omen-of-whittling"].exalted == pytest.approx(180.0)
+    assert sanitized["aug"] is not None
+    assert sanitized["aug"].exalted == pytest.approx(0.2)
+    assert len(anomalies) == 2
+
+    exported = economy_sources.export_snapshot_dict(snap, updated_at="2026-12-03T00:00:00Z")
+    restored = economy_sources.load_snapshot_from_dict(exported, fetched_at=2000.0)
+    assert restored.rates.divine_exalted == pytest.approx(450.0)
+    assert restored.entries_by_id["against-the-darkness"].quote is not None
+
+
+def test_monkeypatch_compatibility_on_economy_module_and_service(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+
+    import httpx
+    import pytest
+
+    from poe2brain.http import Poe2HttpClient
+    from poe2brain.models.trade import CurrencyQuote
+    from poe2brain.trade import economy
+
+    calls: list[str] = []
+
+    def fake_get_cached_json(url: str, **_: Any) -> Any:
+        calls.append(url)
+        if url.endswith("/poe2/Leagues"):
+            return [
+                {
+                    "Value": "Forbidden Rites",
+                    "ShortName": "forbiddenrites",
+                    "IsCurrent": True,
+                    "DivinePrice": 420.0,
+                    "ChaosDivinePrice": 12.0,
+                }
+            ]
+        return []
+
+    monkeypatch.setattr(economy, "get_cached_json", fake_get_cached_json)
+
+    http = Poe2HttpClient(sync_transport=httpx.MockTransport(lambda req: httpx.Response(500)))
+    with economy.EconomyService(
+        http_client=http,
+        cache_dir=tmp_path,
+        ninja_exchange_types=(),
+    ) as econ:
+        leagues = econ.list_leagues()
+        assert len(leagues) == 1
+        assert leagues[0].divine_exalted == pytest.approx(420.0)
+        assert any(u.endswith("/poe2/Leagues") for u in calls)
+
+        monkeypatch.setattr(
+            econ,
+            "get_reference_rates",
+            lambda league, force_refresh=False: economy.ReferenceRates(
+                league=league,
+                chaos_exalted=40.0,
+                divine_exalted=500.0,
+                chaos_per_divine=12.5,
+                rates_in_exalted={"exalted": 1.0, "chaos": 40.0, "divine": 500.0},
+            ),
+        )
+        monkeypatch.setattr(
+            econ,
+            "get_price",
+            lambda q, league="Forbidden Rites", force_refresh=False: CurrencyQuote(
+                id=economy.normalize_market_slug(q),
+                name=q,
+                category="currency",
+                league=league,
+                exalted=100.0 if "Breachstone" in q else 2500.0,
+                divine=0.2 if "Breachstone" in q else 5.0,
+                source="monkeypatch",
+            ),
+        )
+        boss_rep = econ.compare_boss_ev("Forbidden Rites", encounter="xesht_breach")
+        assert boss_rep["divine_exalted"] == 500.0
+        assert boss_rep["encounters"][0]["entry_cost_exalted"] == 100.0
+        assert boss_rep["encounters"][0]["jackpot_to_ticket_ratio"] == 25.0
+
+        sentinel_snap = economy._LeagueSnapshot(
+            fetched_at=123.0,
+            rates=economy.ReferenceRates(
+                league="Forbidden Rites",
+                chaos_exalted=30.0,
+                divine_exalted=300.0,
+                chaos_per_divine=10.0,
+                rates_in_exalted={"exalted": 1.0, "chaos": 30.0, "divine": 300.0},
+            ),
+            entries_by_id={},
+            alias_to_id={},
+        )
+        monkeypatch.setattr(economy, "_build_league_snapshot", lambda **_: sentinel_snap)
+        monkeypatch.setattr(
+            economy,
+            "fetch_live_source_payloads",
+            lambda **_: ([], [], {}, {}),
+        )
+        assert econ._ensure_snapshot("Forbidden Rites", force_refresh=True) is sentinel_snap
+    http.close()

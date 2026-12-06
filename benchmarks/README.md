@@ -76,7 +76,7 @@ Evaluated on **2026-11-27** with the exact same model (`gpt-6.2-astra`), zero we
 
 1. **Same Model, Zero Web Search:** Both arms run the exact same model (`gpt-6.2-astra`) offline with zero web search.
 2. **No Artificial Encoding Handicap:** For PoB2 (`Q13`–`Q14`, `Q17`–`Q19`, `Q22`), Loot Filter (`Q15`), Chinese clipboard (`Q20`), and Triage (`Q22`) tasks, the **Baseline** arm receives the full decoded plain-text files ([`amazon_ice_shot_0_5_5.xml`](fixtures/amazon_ice_shot_0_5_5.xml), [`broken_legacy.filter`](fixtures/broken_legacy.filter), [`zh_bow_0_5_5.txt`](fixtures/zh_bow_0_5_5.txt), [`triage_dump_0_5_5.txt`](fixtures/triage_dump_0_5_5.txt)) in an isolated temp directory — never raw compressed `eN...` base64 blobs.
-3. **100% Offline-Deterministic Ground Truth:** Every check in [`poe2_bench_0_5_5.json`](poe2_bench_0_5_5.json) is verified against offline Patch `0.5.5` SQLite gamedata, headless LuaJIT PoB2, `ModPoolEngine`, `WaystoneRegexEngine`, `TradeAdvisor`, and `FilterValidator` (zero drifting live currency prices).
+3. **100% Offline-Deterministic Ground Truth:** Every check in [`poe2_bench_0_5_5.json`](poe2_bench_0_5_5.json) is verified against offline Patch `0.5.5` SQLite gamedata, headless LuaJIT PoB2, `ModPoolEngine`, `poe2_regex` (`compile_regex`), `TradeAdvisor`, and `FilterValidator` (zero drifting live currency prices).
 4. **Negation-Aware Hallucination Detection:** [`scorer.py`](scorer.py) normalizes markdown/Unicode formatting and checks the local clause around every trap pattern so explicitly negated references (e.g., *"50%, not 75% like PoE1"*) are never falsely flagged.
 
 ## Reproduce or Run on Your Own Model

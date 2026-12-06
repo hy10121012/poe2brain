@@ -9,7 +9,7 @@ import typer
 
 from poe2brain.cli.common import JsonOpt, _read_item_input, _run_cli, console
 from poe2brain.config import DEFAULT_LEAGUE
-from poe2brain.pob.budget import BudgetObjective, BudgetOffer
+from poe2brain.models.trade import BudgetObjective, BudgetOffer
 
 
 def Table(*args: Any, **kwargs: Any) -> Any:

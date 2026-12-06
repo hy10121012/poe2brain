@@ -27,7 +27,6 @@ from poe2brain.pob.spirit.scoring import (
     _detect_archetype,
     _lookup_skill_mechanics,
     _score_spirit_skill,
-    measure_spirit_skills_in_pob,
 )
 
 __all__ = [
@@ -46,7 +45,6 @@ __all__ = [
     "_lookup_skill_mechanics",
     "_matches_weapon_set",
     "_score_spirit_skill",
-    "measure_spirit_skills_in_pob",
     "normalize_spirit_objective",
     "optimize_spirit_reservations",
     "solve_spirit_knapsack",

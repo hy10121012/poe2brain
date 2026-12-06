@@ -3,11 +3,30 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Literal
 
 from pydantic import Field, model_validator
 
 from poe2brain.config import DEFAULT_LEAGUE
 from poe2brain.models.common import Poe2Model, SaleType
+
+BudgetObjective = Literal["dps", "defence"]
+
+
+class BudgetPick(Poe2Model):
+    slot: str = Field(min_length=1)
+    listing_id: str = Field(min_length=1)
+    price_exalted: float = Field(gt=0, allow_inf_nan=False)
+    price_amount: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    price_currency: str | None = None
+    label: str | None = None
+    trade_url: str | None = None
+    required_level: int | None = Field(default=None, ge=0)
+    gold_fee: int | None = Field(default=None, ge=0)
+
+
+class BudgetOffer(BudgetPick):
+    item_text: str = Field(min_length=1)
 
 
 class CurrencyQuote(Poe2Model):

@@ -960,3 +960,128 @@ def test_mcp_and_cli_auto_update_notices_and_hooks(
     # Verify build_mcp_server_entry remains offline-safe (no @latest)
     entry = build_mcp_server_entry(repo_dir=tmp_path, uv_path="uv")
     assert all("@latest" not in arg for arg in entry["args"])
+
+
+def test_setup_mcp_clients_and_uninstall_via_submodules(tmp_path: Path) -> None:
+    import pytest
+
+    from poe2brain.setup import mcp_clients, uninstall
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    home = tmp_path / "home"
+    (home / ".cursor").mkdir(parents=True)
+
+    entry = mcp_clients.build_mcp_server_entry(repo_dir=repo, profile="core", uv_path="/bin/uv")
+    assert entry["command"] == "/bin/uv"
+    assert entry["args"][-2:] == ["--profile", "core"]
+
+    with pytest.raises(ValueError, match="Unsupported MCP profile"):
+        mcp_clients.build_mcp_server_entry(repo_dir=repo, profile="invalid")
+
+    res = mcp_clients.setup_mcp_clients(
+        ["cursor"], profile="full", repo_dir=repo, uv_path="/bin/uv", home=home
+    )
+    assert res["ok"] is True
+    detected = mcp_clients.detect_installed_clients(home=home)
+    assert detected["cursor"]["detected"] is True
+    assert detected["cursor"]["configured"] is True
+
+    removed = uninstall.run_uninstall(
+        remove_cache=False, remove_mcp=True, repo_dir=repo, home=home
+    )
+    assert removed["ok"] is True
+    assert len(removed["removed_mcp_configs"]) == 1
+    assert mcp_clients.detect_installed_clients(home=home)["cursor"]["configured"] is False
+
+
+def test_setup_updater_helpers_and_facade_monkeypatch_propagation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import json
+
+    import httpx
+
+    from poe2brain.config import GameRealm
+    from poe2brain.setup import updater
+
+    assert updater.parse_version_tuple("0.2.6") == (0, 2, 6)
+    assert updater.parse_version_tuple("1.0") == (1, 0, 0)
+    assert updater.parse_version_tuple(None) == (0, 0, 0)
+
+    git_repo = tmp_path / "git_repo"
+    (git_repo / ".git").mkdir(parents=True)
+    assert updater.detect_install_kind(git_repo) == "git"
+
+    archive_repo = tmp_path / "archive_repo"
+    archive_repo.mkdir()
+    (archive_repo / "pyproject.toml").write_text(
+        '[project]\nname = "poe2brain"\n', encoding="utf-8"
+    )
+    assert updater.detect_install_kind(archive_repo) == "archive"
+
+    pkg_dir = tmp_path / "pkg_only"
+    pkg_dir.mkdir()
+    assert updater.detect_install_kind(pkg_dir) == "package"
+    assert "--index-url" in updater.format_upgrade_command(
+        pkg_dir, realm=GameRealm.CN, install_kind="package"
+    )
+    assert "uvx --refresh" in updater.format_upgrade_command(
+        pkg_dir, realm=GameRealm.INTERNATIONAL, install_kind="package"
+    )
+
+    seen_cmds: list[list[str]] = []
+
+    class _FakeProc:
+        def __init__(self, returncode: int, stdout: str = "", stderr: str = "") -> None:
+            self.returncode = returncode
+            self.stdout = stdout
+            self.stderr = stderr
+
+    def _fake_run(cmd: list[str], **_kwargs: Any) -> _FakeProc:
+        seen_cmds.append(list(cmd))
+        return _FakeProc(0, stdout="")
+
+    monkeypatch.setattr("poe2brain.setup_tools.subprocess.run", _fake_run)
+    ok, _out, _err, dirty = updater._pull_git_checkout(git_repo, cn=False)
+    assert ok is True
+    assert dirty == []
+    assert any("pull" in c for c in seen_cmds)
+
+    real_client = httpx.Client
+    seen_urls: list[str] = []
+
+    def _mock_client(*args: Any, **kwargs: Any) -> httpx.Client:
+        def _handler(req: httpx.Request) -> httpx.Response:
+            seen_urls.append(str(req.url))
+            return httpx.Response(
+                200,
+                text=json.dumps(
+                    {
+                        "latest_version": "0.9.9",
+                        "latest_poe2_patch": "0.5.5",
+                        "live_poe2_patch": "0.5.5",
+                    }
+                ),
+            )
+
+        kwargs["transport"] = httpx.MockTransport(_handler)
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setenv("POE2BRAIN_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr("poe2brain.setup_tools.httpx.Client", _mock_client)
+    status = updater.get_update_status(force_refresh=True, allow_in_tests=True)
+    assert status.latest_version == "0.9.9"
+    assert len(seen_urls) == 1
+
+    updater.clear_update_check_cache()
+
+
+def test_setup_doctor_submodule_contract(tmp_path: Path) -> None:
+    from poe2brain.setup import doctor
+
+    report = doctor.run_doctor(check_network=False, home=tmp_path)
+    assert report["patch"] == "0.5.5"
+    assert isinstance(report["clients"], dict)
+    assert isinstance(report["issues"], list)
+    assert report["network"] is None

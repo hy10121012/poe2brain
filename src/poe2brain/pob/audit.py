@@ -23,8 +23,8 @@ from poe2brain.models.builds import (
     WeaponSwapAudit,
 )
 from poe2brain.pob.bridge import Pob2BridgeError
-from poe2brain.pob.cn import unverified_item_resistances
 from poe2brain.pob.hc_audit import _evaluate_hc_rip_risks, _to_zh_locale
+from poe2brain.pob.poe2db_export import unverified_item_resistances
 from poe2brain.pob.stats import _elemental_resistances, _spirit_reading, _to_build_stats
 
 if TYPE_CHECKING:

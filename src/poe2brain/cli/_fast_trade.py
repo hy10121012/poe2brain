@@ -1,0 +1,1754 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 lifan-builds. poe2brain; Section 7 attribution terms in ATTRIBUTION.md.
+"""Pure-stdlib fast path for `poe2 trade parse --json` and cached SQLite EE2 parse index.
+
+Top-level imports ONLY `os`, `sys`, and `typing` so importing this module from
+`poe2brain.cli` adds <0.2ms on unrelated commands.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    import re
+    import sqlite3
+
+_INDEX_SCHEMA_VERSION = "1"
+_INDEX_FILENAME = "ee2_parse_index_v1.sqlite"
+
+_ITEM_CLASS_TO_CATEGORY_NAME: dict[str, str] = {
+    "Amulets": "Amulet",
+    "Rings": "Ring",
+    "Belts": "Belt",
+    "Trinkets": "Trinket",
+    "Body Armours": "Body Armour",
+    "Helmets": "Helmet",
+    "Gloves": "Gloves",
+    "Boots": "Boots",
+    "Shields": "Shield",
+    "Bucklers": "Buckler",
+    "Foci": "Focus",
+    "Quivers": "Quiver",
+    "Bows": "Bow",
+    "Crossbows": "Crossbow",
+    "Wands": "Wand",
+    "Sceptres": "Sceptre",
+    "Staves": "Staff",
+    "Quarterstaves": "Warstaff",
+    "Warstaves": "Warstaff",
+    "One Hand Swords": "One-Handed Sword",
+    "Two Hand Swords": "Two-Handed Sword",
+    "One Hand Axes": "One-Handed Axe",
+    "Two Hand Axes": "Two-Handed Axe",
+    "One Hand Maces": "One-Handed Mace",
+    "Two Hand Maces": "Two-Handed Mace",
+    "Claws": "Claw",
+    "Daggers": "Dagger",
+    "Rune Daggers": "Rune Dagger",
+    "Spears": "Spear",
+    "Flails": "Flail",
+    "Talismans": "Talisman",
+    "Fishing Rods": "Fishing Rod",
+    "Life Flasks": "Life Flask",
+    "Mana Flasks": "Mana Flask",
+    "Charms": "Charm",
+    "Jewels": "Jewel",
+    "Abyss Jewels": "Abyss Jewel",
+    "Waystones": "Waystone",
+    "Maps": "Map",
+    "Tablet": "Tablet",
+    "Tablets": "Tablet",
+    "Precursor Tablets": "Tablet",
+    "TowerAugmentation": "Tablet",
+    "Map Fragments": "Map Fragment",
+    "Breachstones": "Breachstone",
+    "Breachstone": "Breachstone",
+    "Expedition Logbooks": "Logbook",
+    "Trial Coins": "Trial Coin",
+    "Inscribed Ultimatum": "Ultimatum",
+    "Inscribed Ultimatums": "Ultimatum",
+    "Pinnacle Keys": "Pinnacle Key",
+    "Vault Keys": "Reliquary Key",
+    "Relics": "Relic",
+    "Skill Gems": "Skill Gem",
+    "Active Skill Gems": "Skill Gem",
+    "Active Skill Gem": "Skill Gem",
+    "Spirit Gems": "Spirit Gem",
+    "Buff Gems": "Spirit Gem",
+    "Support Gems": "Support Gem",
+    "Support Skill Gems": "Support Gem",
+    "Support Skill Gem": "Support Gem",
+    "Meta Skill Gems": "Meta Gem",
+    "Meta Skill Gem": "Meta Gem",
+    "Uncut Skill Gems": "Uncut Skill Gem",
+    "Uncut Spirit Gems": "Uncut Spirit Gem",
+    "Uncut Support Gems": "Uncut Support Gem",
+    "Socketable": "Socketable",
+    "Soul Cores": "Soul Core",
+    "SoulCore": "Soul Core",
+    "Runes": "Rune",
+    "Idols": "Idol",
+    "Omen": "Omen",
+    "Omens": "Omen",
+    "Stackable Currency": "Currency",
+    "StackableCurrency": "Currency",
+    "Currency": "Currency",
+    "Divination Cards": "Divination Card",
+}
+
+_VALID_RARITIES: frozenset[str] = frozenset(
+    {"normal", "magic", "rare", "unique", "gem", "currency", "quest"}
+)
+
+_SUFFIX_DOMAIN_MARKERS: tuple[tuple[str, str], ...] = (
+    (" (enchant)", "enchant"),
+    (" (rune)", "rune"),
+    (" (added rune)", "rune"),
+    (" (implicit)", "implicit"),
+    (" (fractured)", "fractured"),
+    (" (desecrated)", "desecrated"),
+    (" (crafted)", "crafted"),
+)
+
+_HELP_TEXT_PREFIXES: tuple[str, ...] = (
+    "Right Click to ",
+    "Right-click to ",
+    "Can be used in a ",
+    "Place into an allocated ",
+    "Place one or more Skill Gems ",
+    "Place into a Skill's Support ",
+    "Used automatically when condition is met.",
+    "Socket this into ",
+    "Combine this with ",
+    "Click to ",
+)
+
+_EQUIPMENT_CATEGORIES: frozenset[str] = frozenset(
+    {
+        "Amulet",
+        "Ring",
+        "Belt",
+        "Body Armour",
+        "Helmet",
+        "Gloves",
+        "Boots",
+        "Shield",
+        "Buckler",
+        "Focus",
+        "Quiver",
+        "Bow",
+        "Crossbow",
+        "Wand",
+        "Sceptre",
+        "Staff",
+        "Warstaff",
+        "One-Handed Sword",
+        "Two-Handed Sword",
+        "One-Handed Axe",
+        "Two-Handed Axe",
+        "One-Handed Mace",
+        "Two-Handed Mace",
+        "Claw",
+        "Dagger",
+        "Rune Dagger",
+        "Spear",
+        "Flail",
+        "Talisman",
+    }
+)
+
+_UNRECOGNIZED_CHECK_DOMAINS: frozenset[str] = frozenset(
+    {"explicit", "implicit", "fractured", "desecrated", "crafted", "corrupted"}
+)
+
+_BUILTIN_IGNORED_SKILLS: frozenset[str] = frozenset(
+    {
+        "Grants Skill: Parry",
+        "Grants Skill: Raise Shield",
+        "Grants Skill: Spear Throw",
+    }
+)
+
+_BASE_SKILL_LINES: frozenset[str] = frozenset(
+    {
+        "Grants Skill: Parry",
+        "Grants Skill: Raise Shield",
+        "Grants Skill: Spear Throw",
+    }
+)
+
+_FALLBACK_DOMAINS_EE2: tuple[str, ...] = (
+    "explicit",
+    "implicit",
+    "rune",
+    "enchant",
+    "skill",
+    "pseudo",
+    "fractured",
+    "desecrated",
+    "crafted",
+    "sanctum",
+)
+
+_FALLBACK_DOMAINS_OFFICIAL: tuple[str, ...] = (
+    "explicit",
+    "rune",
+    "implicit",
+    "enchant",
+    "skill",
+    "desecrated",
+    "fractured",
+    "crafted",
+    "sanctum",
+    "pseudo",
+)
+
+_PLACEHOLDER_MAP: tuple[tuple[tuple[int, ...], ...], ...] = (
+    ((),),
+    ((0,), ()),
+    ((0, 1), (0,), (1,), ()),
+    ((0, 1, 2), (1, 2), (0, 2), (0, 1), (2,), (1,), (0,), ()),
+    (
+        (0, 1, 2, 3),
+        (1, 2, 3),
+        (0, 2, 3),
+        (0, 1, 3),
+        (0, 1, 2),
+        (2, 3),
+        (1, 3),
+        (1, 2),
+        (0, 3),
+        (0, 2),
+        (0, 1),
+        (3,),
+        (2,),
+        (1,),
+        (0,),
+        (),
+    ),
+)
+
+_COMPILED_RE: dict[str, Any] | None = None
+
+
+def _get_regexes() -> dict[str, Any]:
+    global _COMPILED_RE
+    if _COMPILED_RE is not None:
+        return _COMPILED_RE
+    import re
+
+    _COMPILED_RE = {
+        "quality_header": re.compile(r"^Quality(?:\s*\((?P<qtype>[^)]+)\))?:\s*[+-]?(?P<val>\d+)%"),
+        "requires": re.compile(
+            r"^Requires:\s*(?:Level[^\d,]*(?P<level>\d+))?"
+            r"(?:.*?\b(?P<str>\d+)\s*(?:\([^)]+\)\s*)?(?:Strength|Str)\b)?"
+            r"(?:.*?\b(?P<dex>\d+)\s*(?:\([^)]+\)\s*)?(?:Dexterity|Dex)\b)?"
+            r"(?:.*?\b(?P<int>\d+)\s*(?:\([^)]+\)\s*)?(?:Intelligence|Int)\b)?"
+        ),
+        "unidentified": re.compile(r"^Unidentified(?:\s*\(Tier\s*(?P<tier>\d+)\))?$"),
+        "uncut_level": re.compile(r"\(Level\s+(?P<lvl>\d+)\)"),
+        "uncut_strip": re.compile(r"\s*\(Level\s+\d+\)$"),
+        "waystone_tier": re.compile(r"Waystone\s*\(Tier\s*(?P<tier>\d+)\)"),
+        "tablet_implicit": re.compile(
+            r"^(?:\d+(?:\(\d+-\d+\))?\s+uses remaining|Adds an? .+ to a Map)$",
+            re.I,
+        ),
+        "mod_header": re.compile(
+            r'^(?P<kind>[^"]+)(?:\s+"(?P<name>[^"]*)")?'
+            r"(?:\s*\(Tier:\s*(?P<tier>\d+)\))?"
+            r"(?:\s*\(Rank:\s*(?P<rank>\d+)\))?$"
+        ),
+        "mod_increased": re.compile(r"^(\d+)%\s+Increased$"),
+        "inline_roll": re.compile(
+            r"(?P<val>(?<!\d|\))[+-]?\d+(?:\.\d+)?)"
+            r"\((?P<min>[+-]?\d+(?:\.\d+)?)(?:-(?P<max>[+-]?\d+(?:\.\d+)?))?\)"
+        ),
+        "plain_number": re.compile(r"(?<!\d)[+-]?\d+(?:\.\d+)?"),
+        "damage_pair": re.compile(r"([\d,]+)\s*-\s*([\d,]+)"),
+        "flask_skip": (
+            re.compile(r"^Lasts\s+[\d.]+\s*(?:\([^)]+\)\s*)?Seconds?$"),
+            re.compile(r"^Recovers\s+.+\s+over\s+.+\s+Seconds?$"),
+            re.compile(r"^Consumes\s+\d+.*\s+of\s+\d+.*\s+Charges\s+on\s+use$"),
+            re.compile(r"^Currently\s+has\s+\d+\s+Charges$"),
+        ),
+        "stale_01_prefix": re.compile(r"^(Expert|Advanced)\s+(.+)$", re.I),
+        "cjk_char": re.compile(r"[\u3400-\u9fff]"),
+        "cjk_any": re.compile(r"[\u3400-\u9fff\uf900-\ufaff]"),
+        "ggg_set": re.compile(r"<<set:.+?>>"),
+        "ggg_cond": re.compile(r"<(if:.+?|elif:.+?|else)>\{(.+?)\}"),
+        "non_digit": re.compile(r"[^\d]"),
+        "first_int": re.compile(r"\d+"),
+        "first_signed_int": re.compile(r"[+-]?\d+"),
+        "first_float": re.compile(r"\d+(?:\.\d+)?"),
+        "spirit_res": re.compile(r"(\d+)\s+Spirit"),
+        "probe_num": re.compile(r"[+-]?\d+(?:\.\d+)?"),
+        "number_token": re.compile(r"(?<!\d|\))(?P<val>[+-]?\d+(?:\.\d+)?)"),
+        "trailing_paren": re.compile(r"\s*\([^)]+\)\s*$"),
+    }
+    return _COMPILED_RE
+
+
+def _ee2_source_fingerprint(data_dir: str) -> str:
+    import json
+
+    parts: list[list[Any]] = [
+        ["schema", _INDEX_SCHEMA_VERSION],
+        ["dir", os.path.realpath(data_dir)],
+    ]
+    for fname in (
+        "ee2_manifest.json",
+        "ee2_stats.ndjson",
+        "ee2_items.ndjson",
+        "trade2_official_stats.json",
+    ):
+        fpath = os.path.join(data_dir, fname)
+        try:
+            st = os.stat(fpath)
+            parts.append([fname, st.st_size, st.st_mtime_ns])
+        except OSError:
+            parts.append([fname, None, None])
+    return json.dumps(parts, separators=(",", ":"))
+
+
+def _connect_sqlite_ro(path: str) -> sqlite3.Connection:
+    import sqlite3
+
+    if "?" not in path and "#" not in path and "%" not in path:
+        uri_path = path.replace("\\", "/") if os.name == "nt" else path
+        return sqlite3.connect(f"file:{uri_path}?mode=ro", uri=True)
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA query_only = ON")
+    return conn
+
+
+def _build_parse_index_db(data_dir: str, target_path: str | None) -> sqlite3.Connection:
+    import json
+    import sqlite3
+    import tempfile
+
+    rx = _get_regexes()
+    trailing_paren: re.Pattern[str] = rx["trailing_paren"]
+    manifest_path = os.path.join(data_dir, "ee2_manifest.json")
+    if not os.path.isfile(manifest_path):
+        raise FileNotFoundError(f"EE2 bundle not found at {data_dir}")
+
+    fingerprint = _ee2_source_fingerprint(data_dir)
+
+    stat_by_match_str: dict[str, list[tuple[dict[str, list[str]], Any] | None]] = {}
+    stat_by_ref_pair: dict[str, tuple[dict[str, list[str]], Any] | None] = {}
+
+    with open(os.path.join(data_dir, "ee2_stats.ndjson"), encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            st = json.loads(line)
+            ref = st["ref"]
+            trade_meta = st.get("trade") or {}
+            ids_by_dom = trade_meta.get("ids") or {}
+            is_opt = bool(trade_meta.get("option")) or ("Allocates" in ref)
+            matchers = st.get("matchers") or []
+
+            if ids_by_dom:
+                m0 = matchers[0] if matchers else {}
+                opt0 = m0.get("value") if is_opt else None
+                stat_by_ref_pair[ref] = (ids_by_dom, opt0)
+            else:
+                stat_by_ref_pair[ref] = None
+
+            for m in matchers:
+                entry = (ids_by_dom, m.get("value") if is_opt else None) if ids_by_dom else None
+                s_key = m.get("string")
+                if s_key:
+                    stat_by_match_str.setdefault(s_key, []).append(entry)
+                adv_key = m.get("advanced")
+                if adv_key and adv_key != s_key:
+                    stat_by_match_str.setdefault(adv_key, []).append(entry)
+
+    ee2_exact_rows: list[tuple[str, str]] = []
+    ee2_cf_map: dict[str, list[list[Any]]] = {}
+    for m_str, pairs in stat_by_match_str.items():
+        live_pairs = [[p[0], p[1]] for p in pairs if p is not None]
+        ee2_exact_rows.append(
+            (m_str, json.dumps(live_pairs, ensure_ascii=False, separators=(",", ":")))
+        )
+        if live_pairs:
+            low = m_str.strip().lower()
+            ee2_cf_map.setdefault(low, []).extend(live_pairs)
+            stripped = trailing_paren.sub("", m_str).strip().lower()
+            if stripped and stripped != low:
+                ee2_cf_map.setdefault(stripped, []).extend(live_pairs)
+
+    for ref_str, pair in stat_by_ref_pair.items():
+        if pair is not None:
+            ref_low = ref_str.strip().lower()
+            ee2_cf_map.setdefault(ref_low, []).append([pair[0], pair[1]])
+
+    ee2_cf_rows = [
+        (k, json.dumps(v, ensure_ascii=False, separators=(",", ":")))
+        for k, v in ee2_cf_map.items()
+    ]
+
+    off_exact_map: dict[str, dict[str, list[str]]] = {}
+    off_cf_map: dict[str, dict[str, list[str]]] = {}
+    off_path = os.path.join(data_dir, "trade2_official_stats.json")
+    if os.path.isfile(off_path):
+        with open(off_path, encoding="utf-8") as fh:
+            raw_off = json.load(fh)
+        for dom, entries in raw_off.items():
+            dom_exact: dict[str, list[str]] = {}
+            for ent in entries:
+                dom_exact.setdefault(ent["text"], []).append(ent["id"])
+            for txt, ids in dom_exact.items():
+                off_exact_map.setdefault(txt, {})[dom] = ids
+                low_t = txt.strip().lower()
+                dom_cf = off_cf_map.setdefault(low_t, {}).setdefault(dom, [])
+                for eid in ids:
+                    if eid not in dom_cf:
+                        dom_cf.append(eid)
+                stripped_t = trailing_paren.sub("", txt).strip().lower()
+                if stripped_t and stripped_t != low_t:
+                    dom_cf2 = off_cf_map.setdefault(stripped_t, {}).setdefault(dom, [])
+                    for eid in ids:
+                        if eid not in dom_cf2:
+                            dom_cf2.append(eid)
+
+    off_exact_rows = [
+        (k, json.dumps(v, ensure_ascii=False, separators=(",", ":")))
+        for k, v in off_exact_map.items()
+    ]
+    off_cf_rows = [
+        (k, json.dumps(v, ensure_ascii=False, separators=(",", ":")))
+        for k, v in off_cf_map.items()
+    ]
+
+    items_idx: dict[str, int] = {}
+    magic_bases: set[str] = set()
+    with open(os.path.join(data_dir, "ee2_items.ndjson"), encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            it = json.loads(line)
+            ns = it.get("namespace", "ITEM")
+            is_item = 1 if ns == "ITEM" else 0
+            craft_cat = (it.get("craftable") or {}).get("category")
+            is_magic_base = bool(is_item and craft_cat != "Currency")
+            for key_name in (it.get("name", ""), it.get("refName", "")):
+                if not key_name:
+                    continue
+                if is_item:
+                    items_idx[key_name] = 1
+                elif key_name not in items_idx:
+                    items_idx[key_name] = 0
+                if is_magic_base:
+                    magic_bases.add(key_name)
+
+    def _populate(conn: sqlite3.Connection) -> None:
+        conn.executescript(
+            """
+            PRAGMA journal_mode = OFF;
+            PRAGMA synchronous = OFF;
+            CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID;
+            CREATE TABLE ee2_exact (
+                key TEXT PRIMARY KEY, entries_json TEXT NOT NULL
+            ) WITHOUT ROWID;
+            CREATE TABLE ee2_cf (
+                key TEXT PRIMARY KEY, entries_json TEXT NOT NULL
+            ) WITHOUT ROWID;
+            CREATE TABLE official_exact (
+                txt TEXT PRIMARY KEY, dom_map_json TEXT NOT NULL
+            ) WITHOUT ROWID;
+            CREATE TABLE official_cf (
+                txt_low TEXT PRIMARY KEY, dom_map_json TEXT NOT NULL
+            ) WITHOUT ROWID;
+            CREATE TABLE ee2_items (
+                name TEXT PRIMARY KEY, is_item_ns INTEGER NOT NULL
+            ) WITHOUT ROWID;
+            CREATE TABLE ee2_magic_bases (
+                name TEXT PRIMARY KEY, name_len INTEGER NOT NULL
+            ) WITHOUT ROWID;
+            """
+        )
+        conn.execute("INSERT INTO meta (k, v) VALUES ('fingerprint', ?)", (fingerprint,))
+        conn.executemany("INSERT INTO ee2_exact (key, entries_json) VALUES (?, ?)", ee2_exact_rows)
+        conn.executemany("INSERT INTO ee2_cf (key, entries_json) VALUES (?, ?)", ee2_cf_rows)
+        conn.executemany(
+            "INSERT INTO official_exact (txt, dom_map_json) VALUES (?, ?)", off_exact_rows
+        )
+        conn.executemany(
+            "INSERT INTO official_cf (txt_low, dom_map_json) VALUES (?, ?)", off_cf_rows
+        )
+        conn.executemany(
+            "INSERT INTO ee2_items (name, is_item_ns) VALUES (?, ?)", items_idx.items()
+        )
+        conn.executemany(
+            "INSERT INTO ee2_magic_bases (name, name_len) VALUES (?, ?)",
+            [(b, len(b)) for b in magic_bases],
+        )
+        conn.commit()
+
+    if target_path is not None:
+        parent = os.path.dirname(target_path)
+        tmp_path: str | None = None
+        try:
+            os.makedirs(parent, exist_ok=True)
+            fd, tmp_path = tempfile.mkstemp(prefix=".ee2_parse_idx_", suffix=".tmp", dir=parent)
+            os.close(fd)
+            build_conn = sqlite3.connect(tmp_path)
+            try:
+                _populate(build_conn)
+            finally:
+                build_conn.close()
+            os.replace(tmp_path, target_path)
+            tmp_path = None
+            return _connect_sqlite_ro(target_path)
+        except (OSError, sqlite3.Error):
+            if tmp_path is not None:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+
+    mem_conn = sqlite3.connect(":memory:")
+    _populate(mem_conn)
+    return mem_conn
+
+
+class EE2ParseIndex:
+    """Lightweight SQLite-backed EE2 lookup index for fast clipboard item parsing."""
+
+    __slots__ = ("_cache_path", "_conn", "_data_dir", "_magic_bases_desc")
+
+    def __init__(self, data_dir: str, cache_dir: str | None = None) -> None:
+        self._data_dir = os.path.realpath(data_dir)
+        self._cache_path = (
+            os.path.join(cache_dir, _INDEX_FILENAME) if cache_dir is not None else None
+        )
+        self._conn: sqlite3.Connection = self._open_or_build()
+        self._magic_bases_desc: list[str] | None = None
+
+    def _open_or_build(self) -> sqlite3.Connection:
+        import sqlite3
+
+        if self._cache_path and os.path.isfile(self._cache_path):
+            expected_fp = _ee2_source_fingerprint(self._data_dir)
+            try:
+                conn = _connect_sqlite_ro(self._cache_path)
+                row = conn.execute("SELECT v FROM meta WHERE k = 'fingerprint'").fetchone()
+                if row is not None and row[0] == expected_fp:
+                    return conn
+                conn.close()
+            except sqlite3.Error:
+                pass
+        return _build_parse_index_db(self._data_dir, self._cache_path)
+
+    def close(self) -> None:
+        import sqlite3
+
+        try:
+            self._conn.close()
+        except (sqlite3.Error, OSError):
+            pass
+
+    def has_exact_stat(self, key: str) -> bool:
+        row = self._conn.execute("SELECT 1 FROM ee2_exact WHERE key = ?", (key,)).fetchone()
+        return row is not None
+
+    def has_item(self, name: str, namespace: str | None = None) -> bool:
+        row = self._conn.execute(
+            "SELECT is_item_ns FROM ee2_items WHERE name = ?", (name,)
+        ).fetchone()
+        if row is None:
+            return False
+        if namespace == "ITEM":
+            return bool(row[0])
+        return True
+
+    def extract_magic_base_type(self, magic_name: str) -> str | None:
+        if self._magic_bases_desc is None:
+            rows = self._conn.execute(
+                "SELECT name FROM ee2_magic_bases ORDER BY name_len DESC, name ASC"
+            ).fetchall()
+            self._magic_bases_desc = [str(r[0]) for r in rows]
+
+        cleaned = magic_name
+        for prefix in ("Superior ", "Exceptional "):
+            if cleaned.startswith(prefix):
+                cleaned = cleaned[len(prefix) :]
+        candidates = [cleaned]
+        if "Precursor Tablet" in cleaned:
+            candidates.append(cleaned.replace("Precursor Tablet", "Tablet"))
+        for probe in candidates:
+            probe_len = len(probe)
+            for base in self._magic_bases_desc:
+                idx = probe.find(base)
+                if idx != -1:
+                    before_ok = idx == 0 or probe[idx - 1] == " "
+                    end = idx + len(base)
+                    after_ok = end == probe_len or probe[end] == " "
+                    if before_ok and after_ok:
+                        return base
+        return None
+
+    def match_mod_trade_ids(self, text: str, domain: str) -> list[str]:
+        import json
+
+        rx = _get_regexes()
+        dom_str = "enchant" if domain == "corrupted" else domain
+        clean = text.strip()
+        for unscal in (" \u2014 Unscalable Value", " - Unscalable Value"):
+            if clean.endswith(unscal):
+                clean = clean[: -len(unscal)].rstrip()
+        clean = rx["inline_roll"].sub(r"\g<val>", clean)
+        if clean in _BUILTIN_IGNORED_SKILLS:
+            return []
+
+        candidates = _generate_candidate_templates(clean)
+        if not candidates:
+            return []
+
+        unique_exact = list(dict.fromkeys(candidates))
+        unique_low = list(dict.fromkeys(c.lower() for c in candidates))
+
+        placeholders_ex = ",".join("?" * len(unique_exact))
+        ee2_exact_hits: dict[str, str] = dict(
+            self._conn.execute(
+                f"SELECT key, entries_json FROM ee2_exact WHERE key IN ({placeholders_ex})",
+                unique_exact,
+            ).fetchall()
+        )
+        placeholders_lo = ",".join("?" * len(unique_low))
+        ee2_cf_hits: dict[str, str] = dict(
+            self._conn.execute(
+                f"SELECT key, entries_json FROM ee2_cf WHERE key IN ({placeholders_lo})",
+                unique_low,
+            ).fetchall()
+        )
+
+        off_exact_hits: dict[str, str] | None = None
+        off_cf_hits: dict[str, str] | None = None
+
+        search_doms = [dom_str] + [d for d in _FALLBACK_DOMAINS_OFFICIAL if d != dom_str]
+
+        for cand_str in candidates:
+            raw_json: str | None
+            if cand_str in ee2_exact_hits:
+                raw_json = ee2_exact_hits[cand_str]
+            else:
+                raw_json = ee2_cf_hits.get(cand_str.lower())
+
+            if raw_json is not None:
+                entries = json.loads(raw_json)
+                for ids_by_dom, opt_val in entries:
+                    if not ids_by_dom:
+                        continue
+                    chosen_ids = _resolve_domain_ids_fast(ids_by_dom, dom_str)
+                    if not chosen_ids:
+                        continue
+                    if opt_val is not None:
+                        return [
+                            f"{tid}|{opt_val}" if "|" not in tid else tid for tid in chosen_ids
+                        ]
+                    return chosen_ids
+
+            if off_exact_hits is None:
+                off_exact_sql = (
+                    "SELECT txt, dom_map_json FROM official_exact "
+                    f"WHERE txt IN ({placeholders_ex})"
+                )
+                off_exact_hits = dict(self._conn.execute(off_exact_sql, unique_exact).fetchall())
+                off_cf_sql = (
+                    "SELECT txt_low, dom_map_json FROM official_cf "
+                    f"WHERE txt_low IN ({placeholders_lo})"
+                )
+                off_cf_hits = dict(self._conn.execute(off_cf_sql, unique_low).fetchall())
+
+            dom_exact_json = off_exact_hits.get(cand_str)
+            dom_exact = json.loads(dom_exact_json) if dom_exact_json else None
+            dom_cf_json = off_cf_hits.get(cand_str.lower()) if off_cf_hits else None
+            dom_cf = json.loads(dom_cf_json) if dom_cf_json else None
+
+            if dom_exact or dom_cf:
+                for sdom in search_doms:
+                    off_ids = (dom_exact.get(sdom) if dom_exact else None) or (
+                        dom_cf.get(sdom) if dom_cf else None
+                    )
+                    if off_ids:
+                        return list(off_ids)
+
+        return []
+
+
+_CACHED_INDEX: tuple[str, str | None, EE2ParseIndex] | None = None
+
+
+def get_ee2_parse_index(
+    data_dir: str | None = None,
+    cache_dir: str | None = None,
+) -> EE2ParseIndex:
+    global _CACHED_INDEX
+    if data_dir is None or cache_dir is None:
+        from poe2brain.cli._fast_common import _fast_bundled_data_dir, _fast_cache_dir
+
+        if data_dir is None:
+            data_dir = os.path.join(_fast_bundled_data_dir(), "ee2")
+        if cache_dir is None:
+            cache_dir = _fast_cache_dir()
+
+    real_data = os.path.realpath(data_dir)
+    real_cache = os.path.realpath(cache_dir) if cache_dir is not None else None
+    if (
+        _CACHED_INDEX is not None
+        and _CACHED_INDEX[0] == real_data
+        and _CACHED_INDEX[1] == real_cache
+    ):
+        return _CACHED_INDEX[2]
+
+    if _CACHED_INDEX is not None:
+        _CACHED_INDEX[2].close()
+
+    idx = EE2ParseIndex(real_data, real_cache)
+    _CACHED_INDEX = (real_data, real_cache, idx)
+    return idx
+
+
+def _generate_candidate_templates(stat_line: str) -> list[str]:
+    rx = _get_regexes()
+    num_re: re.Pattern[str] = rx["number_token"]
+    matches: list[str] = []
+    parts: list[str] = []
+    cursor = 0
+    for m in num_re.finditer(stat_line):
+        parts.append(stat_line[cursor : m.start()])
+        matches.append(m.group("val"))
+        cursor = m.end()
+    parts.append(stat_line[cursor:])
+
+    out: list[str] = []
+    n_matches = len(matches)
+    if n_matches < len(_PLACEHOLDER_MAP):
+        for keep_literal_idxs in _PLACEHOLDER_MAP[n_matches]:
+            keep_set = set(keep_literal_idxs)
+            buf = [parts[0]]
+            has_plus_non_kept = False
+            for idx in range(n_matches):
+                if idx in keep_set:
+                    buf.append(matches[idx])
+                else:
+                    buf.append("#")
+                    if matches[idx].startswith("+"):
+                        has_plus_non_kept = True
+                buf.append(parts[idx + 1])
+            cand_str = "".join(buf)
+            out.append(cand_str)
+            if cand_str.startswith("+#"):
+                out.append(cand_str[1:])
+            if has_plus_non_kept:
+                buf2 = [parts[0]]
+                for idx in range(n_matches):
+                    if idx in keep_set:
+                        buf2.append(matches[idx])
+                    elif matches[idx].startswith("+"):
+                        buf2.append("+#")
+                    else:
+                        buf2.append("#")
+                    buf2.append(parts[idx + 1])
+                plus_str = "".join(buf2)
+                if plus_str != cand_str:
+                    out.append(plus_str)
+
+    out.append(stat_line)
+    if stat_line.startswith("+#"):
+        out.append(stat_line[1:])
+    return out
+
+
+def _resolve_domain_ids_fast(ids_by_dom: dict[str, list[str]], dom_str: str) -> list[str]:
+    direct = ids_by_dom.get(dom_str)
+    if direct:
+        return list(direct)
+    if dom_str == "explicit" and "sanctum" in ids_by_dom:
+        return list(ids_by_dom["sanctum"])
+    for fallback_dom in _FALLBACK_DOMAINS_EE2:
+        fb = ids_by_dom.get(fallback_dom)
+        if fb:
+            return list(fb)
+    return []
+
+
+def _lookup_base_item_status_fast(base_lower: str) -> tuple[bool, bool]:
+    import sqlite3
+
+    from poe2brain.cli._fast_common import _fast_gamedata_db_path
+
+    db_path = _fast_gamedata_db_path()
+    if not os.path.isfile(db_path):
+        return False, False
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = _connect_sqlite_ro(db_path)
+        rows = conn.execute(
+            "SELECT is_live_poe2 FROM base_items WHERE lower(name) = ?",
+            (base_lower,),
+        ).fetchall()
+    except (sqlite3.Error, OSError):
+        return False, False
+    finally:
+        if conn is not None:
+            conn.close()
+    exists_live = any(bool(r[0]) for r in rows)
+    exists_retired = any(not bool(r[0]) for r in rows)
+    return exists_live, exists_retired
+
+
+def _detect_stale_base_warnings_fast(
+    base_type: str,
+    *,
+    rarity: str,
+    category: str | None,
+    index: EE2ParseIndex,
+) -> list[str]:
+    from poe2brain.cli._fast_common import _fast_patch
+
+    rx = _get_regexes()
+    clean = base_type.strip()
+    if (
+        not clean
+        or rarity in ("currency", "gem", "quest")
+        or rx["cjk_char"].search(clean)
+    ):
+        return []
+
+    patch = _fast_patch()
+    if m := rx["stale_01_prefix"].match(clean):
+        prefix = m.group(1)
+        stripped = m.group(2).strip()
+        cand = "Gemini Bow" if stripped.lower() == "dualstring bow" else stripped
+        cand_live = bool(
+            index.has_item(cand, namespace="ITEM") or _lookup_base_item_status_fast(cand.lower())[0]
+        )
+        suffix = f" Live PoE2 {patch} base: {cand!r}." if cand_live else ""
+        return [
+            f"Stale Patch 0.1 base prefix '{prefix}' on {clean!r}: PoE2 removed "
+            f"'Expert '/'Advanced ' base prefixes after Patch 0.1.{suffix}"
+        ]
+
+    if index.has_item(clean, namespace="ITEM") or index.has_item(clean):
+        return []
+
+    exists_live, exists_retired = _lookup_base_item_status_fast(clean.lower())
+    if exists_live:
+        return []
+    if exists_retired:
+        return [
+            f"Retired/non-live base type {clean!r}: not an active PoE2 {patch} drop base."
+        ]
+    if rarity in ("normal", "magic", "rare") and category in _EQUIPMENT_CATEGORIES:
+        return [
+            f"Unrecognized or retired base type {clean!r}: not found in live "
+            f"PoE2 {patch} base catalog."
+        ]
+    return []
+
+
+def _split_sections_fast(clipboard: str) -> list[list[str]]:
+    sections: list[list[str]] = [[]]
+    for raw_line in clipboard.strip().splitlines():
+        line = raw_line.strip()
+        if line == "--------":
+            if sections[-1]:
+                sections.append([])
+        elif line:
+            sections[-1].append(line)
+    return [s for s in sections if s]
+
+
+def _strip_ggg_condition_markup_fast(text: str) -> str:
+    rx = _get_regexes()
+    text = rx["ggg_set"].sub("", text)
+    return rx["ggg_cond"].sub(
+        lambda m: m.group(2) if m.group(1).startswith("if:") else "",
+        text,
+    )
+
+
+def _parse_damage_avg_fast(val_str: str) -> float:
+    rx = _get_regexes()
+    total = 0.0
+    for m in rx["damage_pair"].finditer(val_str):
+        lo = int(m.group(1).replace(",", ""))
+        hi = int(m.group(2).replace(",", ""))
+        total += (lo + hi) / 2.0
+    return total
+
+
+def _extract_inline_rolls_fast(line: str) -> tuple[str, list[float], list[dict[str, float]]]:
+    rx = _get_regexes()
+    ranges: list[dict[str, float]] = []
+
+    def _repl(m: re.Match[str]) -> str:
+        lo = float(m.group("min"))
+        hi = float(m.group("max")) if m.group("max") is not None else lo
+        if lo > hi:
+            lo, hi = hi, lo
+        ranges.append({"min": lo, "max": hi})
+        return m.group("val")
+
+    cleaned = rx["inline_roll"].sub(_repl, line).replace("()", "")
+    values = [float(m.group(0)) for m in rx["plain_number"].finditer(cleaned)]
+    return cleaned, values, ranges
+
+
+def _parse_mod_header_fast(
+    header_line: str,
+) -> tuple[str, str | None, str | None, int | None, list[str]]:
+    rx = _get_regexes()
+    inner = header_line[1:-1].strip()
+    parts = [p.strip() for p in inner.split("\u2014")]
+    mod_part = parts[0]
+    tags: list[str] = []
+    for extra in parts[1:]:
+        if not rx["mod_increased"].match(extra):
+            tags.extend(t.strip() for t in extra.split(",") if t.strip())
+
+    m = rx["mod_header"].match(mod_part)
+    if not m:
+        return "explicit", None, None, None, tags
+
+    kind = m.group("kind").strip()
+    affix_name = m.group("name") or None
+    tier = int(m.group("tier")) if m.group("tier") else None
+
+    domain = "explicit"
+    side: str | None = None
+
+    if kind.startswith("Fractured"):
+        domain = "fractured"
+        kind = kind[len("Fractured") :].strip()
+    elif kind.startswith("Desecrated"):
+        domain = "desecrated"
+        kind = kind[len("Desecrated") :].strip()
+    elif kind.startswith("Crafted"):
+        domain = "crafted"
+        kind = kind[len("Crafted") :].strip()
+
+    if "Prefix" in kind:
+        side = "prefix"
+    elif "Suffix" in kind:
+        side = "suffix"
+    elif "Implicit" in kind:
+        side = "implicit"
+        if domain == "explicit":
+            domain = "implicit"
+    elif "Corruption Enhancement" in kind:
+        domain = "corrupted"
+        side = "corrupted"
+    elif "Enhancement" in kind:
+        domain = "enchant"
+        side = "enchant"
+    elif "Unique" in kind:
+        side = "none"
+
+    return domain, side, affix_name, tier, tags
+
+
+def _strip_stat_line_suffix_fast(
+    line: str,
+    fallback_domain: str,
+) -> tuple[str, str, bool]:
+    domain = fallback_domain
+    for suffix, dom in _SUFFIX_DOMAIN_MARKERS:
+        if line.endswith(suffix):
+            line = line[: -len(suffix)].rstrip()
+            if fallback_domain != "fractured" or dom == "fractured":
+                domain = dom
+            break
+
+    unscalable = False
+    for unscal_marker in (" \u2014 Unscalable Value", " - Unscalable Value"):
+        if line.endswith(unscal_marker):
+            line = line[: -len(unscal_marker)].rstrip()
+            unscalable = True
+            break
+
+    return line, domain, unscalable
+
+
+def _parse_rarity_fast(r_str: str) -> str:
+    low = r_str.strip().lower()
+    if low == "divination card":
+        return "currency"
+    if low == "uniquefoil":
+        return "unique"
+    if low in _VALID_RARITIES:
+        return low
+    return "normal"
+
+
+def fast_parse_clipboard_item_dict(
+    raw_text: str,
+    *,
+    index: EE2ParseIndex | None = None,
+) -> dict[str, Any]:
+    """Parse PoE2 Ctrl+C / Ctrl+Alt+C clipboard text into exact `ParsedItem` JSON dict."""
+    rx = _get_regexes()
+    if raw_text and rx["cjk_any"].search(raw_text):
+        from poe2brain.i18n.modifiers import normalize_zh_item_clipboard
+
+        raw_text = normalize_zh_item_clipboard(raw_text)
+
+    sections = _split_sections_fast(raw_text)
+    if not sections:
+        raise ValueError("Empty clipboard item text")
+
+    if index is None:
+        index = get_ee2_parse_index()
+
+    if len(sections[0]) >= 3 and sections[0][2].startswith("You cannot use this item"):
+        head = sections[0][:2]
+        if len(sections) > 1:
+            sections[1] = head + sections[1]
+            sections.pop(0)
+
+    sec0 = list(sections[0])
+    item_class: str | None = None
+    if sec0 and sec0[0].startswith("Item Class:"):
+        item_class = sec0.pop(0).split(":", 1)[1].strip()
+
+    rarity = "normal"
+    if sec0 and sec0[0].startswith("Rarity:"):
+        rarity = _parse_rarity_fast(sec0.pop(0).split(":", 1)[1])
+
+    if not sec0:
+        raise ValueError("Missing item name/base type in nameplate section")
+
+    line_a = _strip_ggg_condition_markup_fast(sec0[0])
+    line_b = _strip_ggg_condition_markup_fast(sec0[1]) if len(sec0) > 1 else None
+
+    identified = True
+    unidentified_tier: int | None = None
+    unid_re: re.Pattern[str] = rx["unidentified"]
+    for s in sections[1:]:
+        if len(s) == 1 and (um := unid_re.match(s[0])):
+            identified = False
+            if um.group("tier"):
+                unidentified_tier = int(um.group("tier"))
+
+    name: str | None = None
+    base_type: str
+    if line_b is not None:
+        name = line_a
+        base_type = line_b
+    else:
+        cleaned_single = line_a
+        if rarity in ("normal", "magic", "rare", "unique"):
+            for qual_prefix in ("Superior ", "Exceptional "):
+                if cleaned_single.startswith(qual_prefix) and (
+                    rarity == "normal" or not identified
+                ):
+                    cleaned_single = cleaned_single[len(qual_prefix) :]
+                    break
+
+        if rarity == "magic" and identified:
+            name = line_a
+            base_type = index.extract_magic_base_type(cleaned_single) or cleaned_single
+        elif rarity in ("gem", "currency"):
+            if item_class and item_class.startswith("Uncut "):
+                base_type = rx["uncut_strip"].sub("", cleaned_single)
+                name = cleaned_single
+            else:
+                name = cleaned_single
+                base_type = cleaned_single
+        else:
+            base_type = cleaned_single
+            name = cleaned_single if (rarity == "unique" and identified) else None
+
+    category: str | None = None
+    if item_class and item_class in _ITEM_CLASS_TO_CATEGORY_NAME:
+        category = _ITEM_CLASS_TO_CATEGORY_NAME[item_class]
+    elif rarity == "gem" and item_class is None:
+        category = "Meta Gem"
+
+    waystone_tier: int | None = None
+    if wm := rx["waystone_tier"].search(base_type):
+        waystone_tier = int(wm.group("tier"))
+
+    gem_level: int | None = None
+    if name and item_class and item_class.startswith("Uncut "):
+        if um_lvl := rx["uncut_level"].search(name):
+            gem_level = int(um_lvl.group("lvl"))
+
+    item_level: int | None = None
+    area_level: int | None = None
+    quality = 0
+    catalyst_type: str | None = None
+    spirit: int | None = None
+    armour: int | None = None
+    evasion: int | None = None
+    energy_shield: int | None = None
+    ward: int | None = None
+    block_chance: float | None = None
+    phys_avg_hit: float | None = None
+    ele_avg_hit: float | None = None
+    chaos_avg_hit: float | None = None
+    attacks_per_second: float | None = None
+    crit_chance: float | None = None
+    reload_time: float | None = None
+    rune_sockets = 0
+    socketed_runes: list[str] = []
+    gem_sockets: int | None = None
+    spirit_reservation: int | None = None
+    waystone_revives: int | None = None
+    waystone_drop_chance_pct: int | None = None
+    requirements: dict[str, int] = {
+        "level": 0,
+        "strength": 0,
+        "dexterity": 0,
+        "intelligence": 0,
+    }
+    corrupted = False
+    twice_corrupted = False
+    sanctified = False
+    fractured = False
+    mirrored = False
+    veiled_desecrated = False
+    granted_skills: list[str] = []
+    mods: list[dict[str, Any]] = []
+    unrecognized_mods: list[str] = []
+    note: str | None = None
+
+    is_gem_like = rarity == "gem" or (item_class or "").endswith("Gems")
+    is_charm_or_flask = category in ("Charm", "Life Flask", "Mana Flask", "Flask")
+    seen_item_level = False
+    gem_tags: list[str] = []
+
+    cjk_char_re: re.Pattern[str] = rx["cjk_char"]
+    tablet_imp_re: re.Pattern[str] = rx["tablet_implicit"]
+    quality_re: re.Pattern[str] = rx["quality_header"]
+    requires_re: re.Pattern[str] = rx["requires"]
+    non_digit_re: re.Pattern[str] = rx["non_digit"]
+    first_int_re: re.Pattern[str] = rx["first_int"]
+    first_signed_int_re: re.Pattern[str] = rx["first_signed_int"]
+    first_float_re: re.Pattern[str] = rx["first_float"]
+    spirit_res_re: re.Pattern[str] = rx["spirit_res"]
+    probe_num_re: re.Pattern[str] = rx["probe_num"]
+    flask_skip_patterns: tuple[re.Pattern[str], ...] = rx["flask_skip"]
+
+    def _append_mod(
+        raw_line: str,
+        eff_domain: str,
+        side: str | None = None,
+        affix_name: str | None = None,
+        tier: int | None = None,
+        tags: list[str] | None = None,
+        unscalable: bool = False,
+    ) -> None:
+        nonlocal fractured
+        clean_text, vals, ranges = _extract_inline_rolls_fast(raw_line)
+        if eff_domain == "fractured":
+            fractured = True
+        if clean_text.startswith("Grants Skill:"):
+            skill_label = clean_text.split(":", 1)[1].strip()
+            if skill_label and skill_label not in granted_skills:
+                granted_skills.append(skill_label)
+            if eff_domain == "explicit":
+                eff_domain = "skill"
+                side = "skill"
+
+        is_bonded = clean_text.startswith("Bonded:")
+        if eff_domain == "rune" and not is_bonded:
+            socketed_runes.append(clean_text)
+
+        match_dom = "sanctum" if category == "Relic" and eff_domain == "explicit" else eff_domain
+        tids = index.match_mod_trade_ids(clean_text, match_dom)
+        if (
+            not tids
+            and eff_domain in _UNRECOGNIZED_CHECK_DOMAINS
+            and not cjk_char_re.search(clean_text)
+            and not (category == "Tablet" and tablet_imp_re.match(clean_text))
+            and clean_text not in unrecognized_mods
+        ):
+            unrecognized_mods.append(clean_text)
+
+        mods.append(
+            {
+                "raw_text": clean_text,
+                "domain": eff_domain,
+                "affix_side": side,
+                "affix_name": affix_name,
+                "display_tier": tier,
+                "tier_code": None,
+                "required_level": None,
+                "values": vals,
+                "roll_ranges": ranges,
+                "tags": tags or [],
+                "unscalable": unscalable,
+                "bonded": is_bonded,
+                "trade_stat_ids": tids,
+            }
+        )
+
+    for sec_idx, sec in enumerate(sections[1:], start=1):
+        first = sec[0]
+
+        if len(sec) == 1:
+            if first == "Corrupted":
+                corrupted = True
+                continue
+            if first == "Twice Corrupted":
+                corrupted = True
+                twice_corrupted = True
+                continue
+            if first == "Sanctified":
+                sanctified = True
+                continue
+            if first == "Mirrored":
+                mirrored = True
+                continue
+            if first == "Fractured Item":
+                fractured = True
+                continue
+            if first == "Foil Unique" or unid_re.match(first):
+                continue
+            if first.startswith("Note:"):
+                note = first.split(":", 1)[1].strip()
+                continue
+            if first.startswith("Item Level:"):
+                item_level = int(non_digit_re.sub("", first.split(":", 1)[1]))
+                seen_item_level = True
+                continue
+            if first.startswith("Stack Size:"):
+                continue
+            if first.startswith("Sockets:"):
+                sock_spec = first.split(":", 1)[1].strip()
+                if is_gem_like:
+                    gem_sockets = len([tok for tok in sock_spec.split() if tok])
+                else:
+                    rune_sockets = sock_spec.count("S")
+                continue
+
+        if first.startswith("Requires:"):
+            if rm := requires_re.match(first):
+                requirements = {
+                    "level": int(rm.group("level") or 0),
+                    "strength": int(rm.group("str") or 0),
+                    "dexterity": int(rm.group("dex") or 0),
+                    "intelligence": int(rm.group("int") or 0),
+                }
+            continue
+
+        if is_gem_like:
+            for idx_l, line in enumerate(sec):
+                if idx_l == 0 and "," in line and ":" not in line and not gem_tags:
+                    gem_tags = [t.strip() for t in line.split(",") if t.strip()]
+                elif line.startswith("Level:"):
+                    if m_num := first_int_re.search(line):
+                        gem_level = int(m_num.group(0))
+                elif line.startswith("Reservation:"):
+                    if m_sp := spirit_res_re.search(line):
+                        spirit_reservation = int(m_sp.group(1))
+                elif line.startswith("Sockets:"):
+                    gem_sockets = len([tok for tok in line.split(":", 1)[1].split() if tok])
+                elif line == "Corrupted":
+                    corrupted = True
+                elif line == "Twice Corrupted":
+                    corrupted = True
+                    twice_corrupted = True
+                elif qm := quality_re.match(line):
+                    quality = int(qm.group("val"))
+                    catalyst_type = qm.group("qtype")
+            continue
+
+        if any(first.startswith(p) for p in _HELP_TEXT_PREFIXES):
+            continue
+
+        is_prop_section = False
+        for line in sec:
+            if qm := quality_re.match(line):
+                quality = int(qm.group("val"))
+                catalyst_type = qm.group("qtype")
+                is_prop_section = True
+            elif line.startswith("Item Level:"):
+                item_level = int(non_digit_re.sub("", line.split(":", 1)[1]))
+                seen_item_level = True
+                is_prop_section = True
+            elif line.startswith("Area Level:"):
+                area_level = int(non_digit_re.sub("", line.split(":", 1)[1]))
+                is_prop_section = True
+            elif line.startswith("Number of Trials:"):
+                is_prop_section = True
+            elif line in ("Victorious", "Cowardly", "Deadly") and area_level is not None:
+                is_prop_section = True
+            elif line.startswith("Spirit:"):
+                if m_d := first_int_re.search(line):
+                    spirit = int(m_d.group(0))
+                is_prop_section = True
+            elif line.startswith("Charm Slots:"):
+                is_prop_section = True
+            elif line.startswith("Armour:"):
+                if m_d := first_int_re.search(line):
+                    armour = int(m_d.group(0))
+                is_prop_section = True
+            elif line.startswith("Evasion Rating:"):
+                if m_d := first_int_re.search(line):
+                    evasion = int(m_d.group(0))
+                is_prop_section = True
+            elif line.startswith("Energy Shield:"):
+                if m_d := first_int_re.search(line):
+                    energy_shield = int(m_d.group(0))
+                is_prop_section = True
+            elif line.startswith("Runic Ward:"):
+                if m_d := first_int_re.search(line):
+                    ward = int(m_d.group(0))
+                is_prop_section = True
+            elif line.startswith("Block chance:"):
+                if m_fl := first_float_re.search(line):
+                    block_chance = float(m_fl.group(0))
+                is_prop_section = True
+            elif line.startswith("Physical Damage:"):
+                phys_avg_hit = _parse_damage_avg_fast(line.split(":", 1)[1])
+                is_prop_section = True
+            elif line.startswith(
+                ("Elemental Damage:", "Fire Damage:", "Cold Damage:", "Lightning Damage:")
+            ):
+                ele_avg_hit = (ele_avg_hit or 0.0) + _parse_damage_avg_fast(line.split(":", 1)[1])
+                is_prop_section = True
+            elif line.startswith("Chaos Damage:"):
+                chaos_avg_hit = _parse_damage_avg_fast(line.split(":", 1)[1])
+                is_prop_section = True
+            elif line.startswith("Critical Hit Chance:"):
+                if m_fl := first_float_re.search(line):
+                    crit_chance = float(m_fl.group(0))
+                is_prop_section = True
+            elif line.startswith("Attacks per Second:"):
+                if m_fl := first_float_re.search(line):
+                    attacks_per_second = float(m_fl.group(0))
+                is_prop_section = True
+            elif line.startswith("Reload Time:"):
+                if m_fl := first_float_re.search(line):
+                    reload_time = float(m_fl.group(0))
+                is_prop_section = True
+            elif line.startswith(("Waystone Tier:", "Map Tier:")):
+                if m_d := first_int_re.search(line):
+                    waystone_tier = int(m_d.group(0))
+                is_prop_section = True
+            elif line.startswith("Revives Available:"):
+                if m_d := first_int_re.search(line):
+                    waystone_revives = int(m_d.group(0))
+                is_prop_section = True
+            elif line.startswith("Waystone Drop Chance:"):
+                if m_d := first_signed_int_re.search(line):
+                    waystone_drop_chance_pct = int(m_d.group(0))
+                is_prop_section = True
+            elif line.startswith(
+                (
+                    "Pack Size:",
+                    "Magic Monsters:",
+                    "Rare Monsters:",
+                    "Item Rarity:",
+                    "Monster Rarity:",
+                    "Monster Effectiveness:",
+                )
+            ):
+                is_prop_section = True
+            elif line.startswith(("Radius:", "Limited to:")) and category in (
+                "Jewel",
+                "Abyss Jewel",
+            ):
+                is_prop_section = True
+            elif is_charm_or_flask and any(pat.match(line) for pat in flask_skip_patterns):
+                is_prop_section = True
+
+        if is_prop_section:
+            continue
+
+        if rarity == "currency":
+            continue
+
+        if (
+            not seen_item_level
+            and area_level is None
+            and category not in ("Jewel", "Abyss Jewel", "Relic")
+            and not any(
+                ln.startswith(("{", "Grants Skill:"))
+                or any(ln.endswith(sfx) for sfx, _ in _SUFFIX_DOMAIN_MARKERS)
+                for ln in sec
+            )
+        ):
+            continue
+
+        if (
+            rarity == "unique"
+            and sec_idx == len(sections) - 1
+            and not any(
+                ln.startswith("{") or any(ln.endswith(sfx) for sfx, _ in _SUFFIX_DOMAIN_MARKERS)
+                for ln in sec
+            )
+        ):
+            probe_clean, _, _ = _extract_inline_rolls_fast(sec[0])
+            probe_hash = probe_num_re.sub("#", probe_clean)
+            if (
+                not index.has_exact_stat(probe_hash)
+                and not index.has_exact_stat(sec[0])
+                and not sec[0].startswith("Grants Skill:")
+            ):
+                continue
+
+        if sec[0].startswith("{") and sec[0].endswith("}"):
+            cur_domain = "explicit"
+            cur_side: str | None = None
+            cur_name: str | None = None
+            cur_tier: int | None = None
+            cur_tags: list[str] = []
+            in_reminder = False
+
+            for line in sec:
+                if line.startswith("{") and line.endswith("}"):
+                    cur_domain, cur_side, cur_name, cur_tier, cur_tags = _parse_mod_header_fast(
+                        line
+                    )
+                    continue
+                if line.startswith("("):
+                    if not line.endswith(")"):
+                        in_reminder = True
+                    continue
+                if in_reminder:
+                    if line.endswith(")"):
+                        in_reminder = False
+                    continue
+                if line in ("Desecrated Prefix", "Desecrated Suffix"):
+                    veiled_desecrated = True
+                    continue
+
+                stripped, eff_domain, unscalable = _strip_stat_line_suffix_fast(line, cur_domain)
+                _append_mod(
+                    stripped,
+                    eff_domain,
+                    side=cur_side,
+                    affix_name=cur_name,
+                    tier=cur_tier,
+                    tags=list(cur_tags),
+                    unscalable=unscalable,
+                )
+        else:
+            in_reminder = False
+            for line in sec:
+                if line.startswith("("):
+                    if not line.endswith(")"):
+                        in_reminder = True
+                    continue
+                if in_reminder:
+                    if line.endswith(")"):
+                        in_reminder = False
+                    continue
+                if line in ("Desecrated Prefix", "Desecrated Suffix"):
+                    veiled_desecrated = True
+                    continue
+
+                default_dom = (
+                    "skill"
+                    if line.startswith("Grants Skill:")
+                    else (
+                        "implicit"
+                        if category == "Tablet" and tablet_imp_re.match(line)
+                        else "explicit"
+                    )
+                )
+                stripped, eff_domain, unscalable = _strip_stat_line_suffix_fast(line, default_dom)
+                default_side = "implicit" if eff_domain == "implicit" else None
+                _append_mod(stripped, eff_domain, side=default_side, unscalable=unscalable)
+
+    physical_dps = (
+        round(phys_avg_hit * attacks_per_second, 2)
+        if (phys_avg_hit is not None and attacks_per_second)
+        else None
+    )
+    elemental_dps = (
+        round(ele_avg_hit * attacks_per_second, 2)
+        if (ele_avg_hit is not None and attacks_per_second)
+        else None
+    )
+    total_hit = (phys_avg_hit or 0.0) + (ele_avg_hit or 0.0) + (chaos_avg_hit or 0.0)
+    total_dps = (
+        round(total_hit * attacks_per_second, 2) if (total_hit > 0 and attacks_per_second) else None
+    )
+
+    stale_base_warnings = _detect_stale_base_warnings_fast(
+        base_type,
+        rarity=rarity,
+        category=category,
+        index=index,
+    )
+
+    if twice_corrupted:
+        corrupted = True
+    if any(m["domain"] == "fractured" for m in mods):
+        fractured = True
+    if unidentified_tier is not None:
+        identified = False
+
+    return {
+        "raw_text": raw_text,
+        "item_class": item_class,
+        "rarity": rarity,
+        "name": name,
+        "base_type": base_type,
+        "item_level": item_level,
+        "area_level": area_level,
+        "identified": identified,
+        "unidentified_tier": unidentified_tier,
+        "quality": quality,
+        "catalyst_type": catalyst_type,
+        "spirit": spirit,
+        "armour": armour,
+        "evasion": evasion,
+        "energy_shield": energy_shield,
+        "ward": ward,
+        "block_chance": block_chance,
+        "physical_dps": physical_dps,
+        "elemental_dps": elemental_dps,
+        "total_dps": total_dps,
+        "attacks_per_second": attacks_per_second,
+        "critical_hit_chance": crit_chance,
+        "reload_time": reload_time,
+        "rune_sockets": rune_sockets,
+        "socketed_runes": socketed_runes,
+        "gem_level": gem_level,
+        "gem_sockets": gem_sockets,
+        "spirit_reservation": spirit_reservation,
+        "waystone_tier": waystone_tier,
+        "waystone_revives": waystone_revives,
+        "waystone_drop_chance_pct": waystone_drop_chance_pct,
+        "requirements": requirements,
+        "corrupted": corrupted,
+        "twice_corrupted": twice_corrupted,
+        "sanctified": sanctified,
+        "fractured": fractured,
+        "mirrored": mirrored,
+        "veiled_desecrated": veiled_desecrated,
+        "granted_skills": granted_skills,
+        "mods": mods,
+        "stale_base_warnings": stale_base_warnings,
+        "unrecognized_mods": unrecognized_mods,
+        "note": note,
+    }
+
+
+def fast_parsed_item_dict_to_pob2_text(item: dict[str, Any]) -> str:
+    """Convert a parsed item dict into clean PoB2 `Item.lua` raw text."""
+    rarity_pob = str(item["rarity"]).upper()
+    lines: list[str] = [f"Rarity: {rarity_pob}"]
+    name = item.get("name")
+    base_type = str(item["base_type"])
+    if rarity_pob in ("RARE", "UNIQUE"):
+        lines.append(name or base_type)
+        lines.append(base_type)
+    else:
+        lines.append(name or base_type)
+
+    if item.get("quality") and not item.get("catalyst_type"):
+        lines.append(f"Quality: {item['quality']}")
+    rune_sockets = int(item.get("rune_sockets") or 0)
+    if rune_sockets > 0:
+        lines.append("Sockets: " + " ".join(["S"] * rune_sockets))
+    req_level = int((item.get("requirements") or {}).get("level") or 0)
+    if req_level > 0:
+        lines.append(f"LevelReq: {req_level}")
+    if item.get("item_level") is not None:
+        lines.append(f"Item Level: {item['item_level']}")
+
+    header_mods: list[str] = []
+    explicit_mods: list[str] = []
+    for m in item.get("mods", []):
+        dom = m["domain"]
+        raw = m["raw_text"]
+        if dom in ("enchant", "corrupted"):
+            header_mods.append(f"{{enchant}}{raw}")
+        elif dom == "rune":
+            header_mods.append(f"{{rune}}{raw}")
+        elif dom in ("implicit", "skill"):
+            if raw not in _BASE_SKILL_LINES:
+                header_mods.append(f"{{implicit}}{raw}")
+        elif dom == "fractured":
+            explicit_mods.append(f"{{fractured}}{raw}")
+        elif dom == "desecrated":
+            explicit_mods.append(f"{{desecrated}}{raw}")
+        elif dom == "crafted":
+            explicit_mods.append(f"{{crafted}}{raw}")
+        else:
+            explicit_mods.append(raw)
+
+    lines.append(f"Implicits: {len(header_mods)}")
+    lines.extend(header_mods)
+    lines.extend(explicit_mods)
+    if item.get("twice_corrupted"):
+        lines.append("Twice Corrupted")
+    elif item.get("corrupted"):
+        lines.append("Corrupted")
+    if item.get("sanctified"):
+        lines.append("Sanctified")
+    if item.get("mirrored"):
+        lines.append("Mirrored")
+    return "\n".join(lines) + "\n"
+
+
+def _read_item_input_fast(
+    *,
+    file_path: str | None,
+    text: str | None,
+    positional: str | None,
+) -> str:
+    if file_path is not None:
+        if not os.path.isfile(file_path):
+            raise FileNotFoundError(f"Item file not found: {file_path}")
+        with open(file_path, encoding="utf-8") as fh:
+            return fh.read()
+    if text is not None and text.strip():
+        return text
+    if positional is not None and positional.strip():
+        pos = positional.strip()
+        if pos == "-":
+            return sys.stdin.read()
+        cand = os.path.expanduser(pos)
+        if "\n" not in pos and len(pos) < 512 and os.path.isfile(cand):
+            with open(cand, encoding="utf-8") as fh:
+                return fh.read()
+        return positional
+    raise ValueError('Provide item text via --text "<ctrl_c>" or --file <path>.')
+
+
+def try_fast_trade(argv: list[str]) -> int | None:
+    """Fast stdlib dispatch for `poe2 trade parse ... --json`.
+
+    Returns an integer exit code (`0` or `1`) when handled, or `None` to fall back
+    to the full Typer CLI.
+    """
+    if not argv:
+        return None
+
+    from poe2brain.cli._fast_common import (
+        _emit_fast_error_raw,
+        _emit_fast_json_raw,
+        _extract_fast_controls_raw,
+        _fast_preferred_lang,
+    )
+
+    parsed_ctrl = _extract_fast_controls_raw(argv)
+    if parsed_ctrl is None:
+        return None
+    compact, full, fields_raw, json_out, max_bytes, cleaned = parsed_ctrl
+
+    if len(cleaned) < 2 or cleaned[0] != "trade" or cleaned[1] != "parse":
+        return None
+
+    if _fast_preferred_lang() != "en":
+        return None
+
+    rest = cleaned[2:]
+    file_path: str | None = None
+    text_arg: str | None = None
+    positional: str | None = None
+    json_output = False
+
+    i = 0
+    n = len(rest)
+    while i < n:
+        tok = rest[i]
+        if tok == "--json":
+            json_output = True
+            i += 1
+            continue
+        if tok in ("--file", "-f"):
+            if i + 1 >= n:
+                return None
+            file_path = rest[i + 1]
+            i += 2
+            continue
+        if tok.startswith("--file="):
+            file_path = tok.split("=", 1)[1]
+            i += 1
+            continue
+        if tok in ("--text", "-t"):
+            if i + 1 >= n:
+                return None
+            text_arg = rest[i + 1]
+            i += 2
+            continue
+        if tok.startswith("--text="):
+            text_arg = tok.split("=", 1)[1]
+            i += 1
+            continue
+        if tok.startswith("-") and tok != "-":
+            return None
+        if positional is not None:
+            return None
+        positional = tok
+        i += 1
+
+    if not json_output:
+        return None
+
+    err_kw: dict[str, Any] = {
+        "json_output": True,
+        "compact": compact,
+        "full": full,
+        "fields_raw": fields_raw,
+        "json_out": json_out,
+        "max_bytes": max_bytes,
+    }
+    default_hint = "Verify input parameters against 'poe2 wiki' or SKILL.md."
+
+    try:
+        raw_txt = _read_item_input_fast(
+            file_path=file_path,
+            text=text_arg,
+            positional=positional,
+        )
+    except FileNotFoundError as exc:
+        return _emit_fast_error_raw(
+            error_code="POE2_FILE_NOT_FOUND",
+            error_type="FileNotFoundError",
+            message=str(exc),
+            hint=default_hint,
+            **err_kw,
+        )
+    except ValueError as exc:
+        return _emit_fast_error_raw(
+            error_code="POE2_INVALID_INPUT",
+            error_type="ValueError",
+            message=str(exc),
+            hint=default_hint,
+            **err_kw,
+        )
+    except OSError:
+        return None
+
+    try:
+        out = fast_parse_clipboard_item_dict(raw_txt)
+        out["pob_item_text"] = fast_parsed_item_dict_to_pob2_text(out)
+    except ValueError as exc:
+        return _emit_fast_error_raw(
+            error_code="POE2_INVALID_INPUT",
+            error_type="ValueError",
+            message=str(exc),
+            hint=default_hint,
+            **err_kw,
+        )
+    except (FileNotFoundError, OSError):
+        return None
+
+    if not _emit_fast_json_raw(
+        out,
+        compact=compact,
+        full=full,
+        fields_raw=fields_raw,
+        json_out=json_out,
+        max_bytes=max_bytes,
+        include_runtime_notices=True,
+    ):
+        return None
+    return 0

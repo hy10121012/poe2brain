@@ -5,18 +5,9 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from poe2brain.config import DEFAULT_LEAGUE, GameRealm, get_game_realm
-from poe2brain.crafting import (
-    CraftingMod,
-    CraftingState,
-    find_craft_sweetspot,
-    format_craft_profit_slim,
-    plan_craft_v2,
-    recommend_craft_next,
-)
 from poe2brain.mcp import common
 from poe2brain.models.common import AffixSide
 from poe2brain.models.items import ItemRarity
-from poe2brain.trade import parse_clipboard_item
 
 
 def execute_craft_odds(
@@ -45,9 +36,13 @@ def execute_craft_odds(
     quote_league = None if get_game_realm() == GameRealm.CN else league
 
     if item_text:
+        from poe2brain.trade.item_parser import parse_clipboard_item
+
         parsed_item = parse_clipboard_item(item_text)
         state = engine.parse_state_from_item(parsed_item)
     else:
+        from poe2brain.crafting.pool import CraftingMod, CraftingState
+
         assumed_rarity = ItemRarity.NORMAL
         if lv_entry is not None:
             if "Transmutation" in lv_entry.name or "Alchemy" in lv_entry.name:
@@ -308,8 +303,15 @@ def execute_craft_plan(
         if "homogenis" in t_low or "homogeniz" in t_low or "recombinat" in t_low:
             planner.engine.resolve_lever(t)
 
-    starting_state = parse_clipboard_item(item_text) if item_text else None
+    if item_text:
+        from poe2brain.trade.item_parser import parse_clipboard_item
+
+        starting_state = parse_clipboard_item(item_text)
+    else:
+        starting_state = None
     if use_v2:
+        from poe2brain.crafting.hypergraph import plan_craft_v2
+
         plan_v2 = plan_craft_v2(
             planner.engine,
             base=base,
@@ -451,6 +453,8 @@ def execute_scan_craft_profit(
     )
     if full:
         return {**report.model_dump(mode="json"), "_payload_mode": "full"}
+    from poe2brain.crafting.profit import format_craft_profit_slim
+
     return format_craft_profit_slim(report)
 
 
@@ -498,6 +502,8 @@ def execute_craft_next(
     targets = common._coerce_str_list(target)
     flexes = common._coerce_str_list(flex)
     jackpots = common._coerce_str_list(jackpot)
+    from poe2brain.crafting.next_step import recommend_craft_next
+
     report = recommend_craft_next(
         planner.engine,
         planner,
@@ -558,6 +564,8 @@ def execute_craft_sweetspot(
 ) -> dict[str, Any]:
     planner = common.get_crafting_planner()
     targets = common._coerce_str_list(target)
+    from poe2brain.crafting.next_step import find_craft_sweetspot
+
     report = find_craft_sweetspot(
         planner.engine,
         base=base,

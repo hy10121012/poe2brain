@@ -20,7 +20,7 @@
 ## 工作流 1：挖掘冷门高伤高速黑马 BD → 找过渡快照
 
 ```bash
-# 1. 一键搜索冷门、高真实去水 DPS、高移速黑马 BD（自动排除天价永恒时刻）
+# 1. 一键搜索冷门、高真实攻坚 DPS、高移速黑马 BD（自动排除天价永恒时刻）
 uv run poe2 ninja search --preset sleeper --limit 5
 
 # 2. 自定义反向排除（逗号分隔，前缀 ! 表示排除）
@@ -40,7 +40,7 @@ uv run poe2 pob compare --slot-a early --slot-b main --dewater
 
 ---
 
-## 工作流 2：PoB2 去水体检 → 词缀溯源 → 辅助与范围珠宝优化
+## 工作流 2：PoB2 真实面板体检 → 词缀溯源 → 辅助与范围珠宝优化
 
 ```bash
 # 1. 剥离虚假战神配置，暴露真实巅峰 Boss DPS、移速、CI 状态与前 5 大瓶颈
@@ -92,16 +92,16 @@ uv run poe2 craft profit --budget mid
 # 2. 半成品抢救：给已有高阶词缀的装备算下一步概率（默认开启 --protect-existing 防砸毁）
 uv run poe2 craft odds --base "Attuned Wand" --ilvl 82 --item-text "$(cat wand.txt)"
 
-# 3. 规划完整做装策略 + 3000 次蒙特卡洛成本分布，直接对比市集买价给 Buy/Craft 结论
-uv run poe2 craft plan \
+# 3. 规划完整做装策略（Hypergraph SSP v2 支持多目标 / --flex / --jackpot），对比市集买价给 Buy/Craft 结论
+uv run poe2 craft plan-v2 \
   --base "Attuned Wand" --ilvl 82 \
-  --target "T1 Spell Damage" --target "+4 to Level of all Lightning Spell Skills" \
+  --want "T1 Spell Damage" --want "+4 to Level of all Lightning Spell Skills" \
   --buy-exalted 1200 --sims 3000
 ```
 
 ---
 
-## 工作流 5：藏身处金币复利套利 & 50 字符防翻车引路石正则
+## 工作流 5：藏身处金币复利套利 & 全场景仓库/商店正则
 
 ```bash
 # 1. 统一 --budget（支持崇高 500 或神圣 5d）与 --gold 扫描当前套利机会
@@ -110,8 +110,9 @@ uv run poe2 econ arbitrage --budget 5d --gold 50000
 # 2. 本金滚雪球复利阶梯（例如 500 崇高 + 8 万金币冲击 40 神圣）
 uv run poe2 econ arbitrage --budget 500 --gold 80000 --ladder-target-divine 40
 
-# 3. 按当前 BD 弱点自动编译 <=50 字符异界引路石 & 碑牌搜索正则
-uv run poe2 wiki regex --slot main
+# 3. 通用 PoE2 仓库/商店搜索正则（10 大域，支持 ≤250 字符或 ≤50 紧凑模式、词缀阶数与数值阈值）
+uv run poe2 wiki regex --domain item --must "movement speed >= 30,t1-t2 chaos resistance"
+uv run poe2 wiki regex --slot main --domain waystone
 ```
 
 ---

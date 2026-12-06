@@ -53,7 +53,7 @@ from poe2brain.config import (
     get_saved_pob2_app_dir,
     set_saved_pob2_app_dir,
 )
-from poe2brain.setup_tools import CN_GITHUB_MIRRORS
+from poe2brain.setup.updater import CN_GITHUB_MIRRORS
 
 POB2_UPSTREAM_REPO = "https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2"
 POB2_UPSTREAM_GIT = f"{POB2_UPSTREAM_REPO}.git"

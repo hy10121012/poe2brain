@@ -12,7 +12,7 @@
     {
       "name": "poe2brain",
       "source": "./",
-      "description": "Agent-native Path of Exile 2 intelligence engine: Patch 0.5.5 knowledge & ladder meta, poe.ninja build discovery & character import, headless Path of Building 2 math, live Forbidden Rites trade & arbitrage, exact crafting solver, and custom loot filter + theme + soundpack studio.",
+      "description": "Agent-native Path of Exile 2 intelligence engine: Patch 0.5.5 knowledge & general search regex, poe.ninja build discovery & character import, headless Path of Building 2 math, live Forbidden Rites trade2 links & arbitrage, exact crafting solver, and custom loot filter + theme + soundpack studio.",
       "version": "0.3.3",
       "author": {
         "name": "lifan-builds",
@@ -26,7 +26,11 @@
         "path-of-exile-2",
         "poe2",
         "pob2",
-        "mcp"
+        "mcp",
+        "loot-filter",
+        "crafting",
+        "trade",
+        "cli"
       ]
     }
   ]

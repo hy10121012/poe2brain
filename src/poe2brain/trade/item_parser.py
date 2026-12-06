@@ -386,6 +386,7 @@ HELP_TEXT_PREFIXES = (
 
 STALE_01_BASE_PREFIX_RE = re.compile(r"^(Expert|Advanced)\s+(.+)$", re.I)
 _CJK_CHAR_RE = re.compile(r"[\u3400-\u9fff]")
+_CJK_ANY_RE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
 
 _EQUIPMENT_CATEGORIES = frozenset(
     {
@@ -436,6 +437,8 @@ _UNRECOGNIZED_CHECK_DOMAINS = frozenset(
 @lru_cache(maxsize=512)
 def _lookup_base_item_status(base_lower: str) -> tuple[bool, bool]:
     """Return `(exists_live, exists_retired)` from local SQLite `base_items`."""
+    import sqlite3
+
     try:
         from poe2brain.knowledge.db import GamedataDB
 
@@ -444,7 +447,7 @@ def _lookup_base_item_status(base_lower: str) -> tuple[bool, bool]:
             "SELECT is_live_poe2 FROM base_items WHERE lower(name) = ?",
             (base_lower,),
         )
-    except Exception:
+    except (sqlite3.Error, OSError):
         return False, False
     exists_live = any(bool(r["is_live_poe2"]) for r in rows)
     exists_retired = any(not bool(r["is_live_poe2"]) for r in rows)
@@ -711,12 +714,17 @@ def _parse_rarity(r_str: str) -> ItemRarity:
 def parse_clipboard_item(raw_text: str, bundle: EE2Bundle | None = None) -> ParsedItem:
     """Parse PoE2 Ctrl+C or Ctrl+Alt+C clipboard text into a Pydantic `ParsedItem`."""
     if bundle is None:
-        bundle = get_default_bundle()
+        from poe2brain.cli._fast_trade import fast_parse_clipboard_item_dict
+
+        return ParsedItem.model_validate(fast_parse_clipboard_item_dict(raw_text))
+
     # Local import avoids circular module import at load time
-    from poe2brain.knowledge.zh_aliases import normalize_zh_item_clipboard
     from poe2brain.trade.stat_matcher import match_mod_line
 
-    raw_text = normalize_zh_item_clipboard(raw_text)
+    if raw_text and _CJK_ANY_RE.search(raw_text):
+        from poe2brain.knowledge.zh_aliases import normalize_zh_item_clipboard
+
+        raw_text = normalize_zh_item_clipboard(raw_text)
     sections = _split_sections(raw_text)
     if not sections:
         raise ValueError("Empty clipboard item text")

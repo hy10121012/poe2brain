@@ -23,7 +23,6 @@ from poe2brain.config import (
 from poe2brain.http import (
     GGGRateLimiter,
     Poe2HttpClient,
-    aget_cached_json,
     get_cached_json,
 )
 from poe2brain.models.common import AffixSide, Poe2Model, SaleType, StatRollRange
@@ -625,45 +624,8 @@ class Trade2Client:
         result = raw.get("result", []) if isinstance(raw, Mapping) else []
         return [dict(item) for item in result if isinstance(item, Mapping)]
 
-    async def aget_static_data(
-        self,
-        endpoint: str,
-        *,
-        force_refresh: bool = False,
-    ) -> list[dict[str, Any]]:
-        key = endpoint.strip().lower()
-        if key not in STATIC_DATA_ENDPOINTS:
-            raise ValueError(
-                f"Unknown trade2 static data endpoint {endpoint!r}; "
-                f"expected one of {sorted(STATIC_DATA_ENDPOINTS)}"
-            )
-        url = f"{self.base_url}/data/{key}"
-        raw = await aget_cached_json(
-            url,
-            ttl_seconds=self.static_ttl_seconds,
-            cache_dir=self.cache_dir,
-            client=self.http_client,
-            force_refresh=force_refresh,
-            allow_stale_on_error=True,
-            now_fn=self._now_fn,
-        )
-        result = raw.get("result", []) if isinstance(raw, Mapping) else []
-        return [dict(item) for item in result if isinstance(item, Mapping)]
-
     def get_data_leagues(self, *, force_refresh: bool = False) -> list[dict[str, Any]]:
         return self.get_static_data("leagues", force_refresh=force_refresh)
-
-    def get_data_stats(self, *, force_refresh: bool = False) -> list[dict[str, Any]]:
-        return self.get_static_data("stats", force_refresh=force_refresh)
-
-    def get_data_items(self, *, force_refresh: bool = False) -> list[dict[str, Any]]:
-        return self.get_static_data("items", force_refresh=force_refresh)
-
-    def get_data_static(self, *, force_refresh: bool = False) -> list[dict[str, Any]]:
-        return self.get_static_data("static", force_refresh=force_refresh)
-
-    def get_data_filters(self, *, force_refresh: bool = False) -> list[dict[str, Any]]:
-        return self.get_static_data("filters", force_refresh=force_refresh)
 
     def _prepare_search_body(
         self,
@@ -1028,58 +990,6 @@ class Trade2Client:
 
         rates_map, div_ex = self._resolve_currency_rates(league)
         raw_fetched = self.fetch(
-            search_res.result,
-            query_id=search_res.id,
-            max_items=fetch_cap,
-            browser_url=search_res.trade_url,
-        )
-        listings = self._priced_matches(
-            raw_fetched,
-            league=league,
-            rates=rates_map,
-            query=query,
-            status_option=status_option,
-            securable_only=securable_only,
-        )
-        return summarize_price_check(
-            listings,
-            league=league,
-            query_id=search_res.id,
-            trade_url=search_res.trade_url,
-            total_matches=search_res.total,
-            divine_exalted=div_ex,
-        )
-
-    async def aprice_check(
-        self,
-        query: Mapping[str, Any] | None = None,
-        *,
-        league: str = DEFAULT_LEAGUE,
-        status_option: str | None = None,
-        securable_only: bool | None = None,
-        max_fetch: int = 20,
-        limit: int | None = None,
-        sort: Mapping[str, str] | None = None,
-    ) -> DetailedPriceCheckResult:
-        fetch_cap = max(limit, 10) if limit is not None else max_fetch
-        search_res = await self.asearch(
-            query,
-            league=league,
-            status_option=status_option,
-            securable_only=securable_only,
-            sort=sort,
-        )
-        if not search_res.result:
-            return summarize_price_check(
-                [],
-                league=league,
-                query_id=search_res.id,
-                trade_url=search_res.trade_url,
-                total_matches=search_res.total,
-            )
-
-        rates_map, div_ex = self._resolve_currency_rates(league)
-        raw_fetched = await self.afetch(
             search_res.result,
             query_id=search_res.id,
             max_items=fetch_cap,

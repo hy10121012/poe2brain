@@ -7,18 +7,18 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Sequence
 from fractions import Fraction
-from typing import Any, Literal
+from typing import Any
 
 from pydantic import Field
 
 from poe2brain.models.builds import BuildStats
 from poe2brain.models.common import Poe2Model
+from poe2brain.models.trade import BudgetObjective, BudgetOffer, BudgetPick
 from poe2brain.pob.bridge import Pob2BridgeError
 from poe2brain.pob.service import BuildService, _to_build_stats
 
 MAX_BUDGET_SLOTS = 10
 MAX_BUDGET_COMBINATIONS = 256
-BudgetObjective = Literal["dps", "defence"]
 
 _LEVEL_REQ_RE = re.compile(r"(?im)^LevelReq:\s*(\d+)\b")
 _GRANTS_SKILL_RE = re.compile(r"(?im)^(?:\{[^}]+\})*Grants Skill:\s*(.+)$")
@@ -55,22 +55,6 @@ def _grants_main_skill(item_text: str, main_skill: str | None) -> bool:
 
 def _has_any_granted_skill(item_text: str) -> bool:
     return bool(item_text and _GRANTS_SKILL_RE.search(item_text))
-
-
-class BudgetPick(Poe2Model):
-    slot: str = Field(min_length=1)
-    listing_id: str = Field(min_length=1)
-    price_exalted: float = Field(gt=0, allow_inf_nan=False)
-    price_amount: float | None = Field(default=None, gt=0, allow_inf_nan=False)
-    price_currency: str | None = None
-    label: str | None = None
-    trade_url: str | None = None
-    required_level: int | None = Field(default=None, ge=0)
-    gold_fee: int | None = Field(default=None, ge=0)
-
-
-class BudgetOffer(BudgetPick):
-    item_text: str = Field(min_length=1)
 
 
 class BudgetPlan(Poe2Model):

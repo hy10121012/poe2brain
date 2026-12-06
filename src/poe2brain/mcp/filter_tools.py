@@ -15,26 +15,7 @@ from poe2brain.config import (
     get_cache_dir,
     get_game_realm,
 )
-from poe2brain.filters import (
-    BUILTIN_THEME_PRESETS,
-    STRICTNESS_POLICIES,
-    FilterValidator,
-    SoundPackGenerator,
-    audit_theme_cvd,
-    compose_theme,
-    detect_poe2_filter_dir,
-    extract_build_filter_context,
-    extract_build_filter_context_from_xml,
-    get_visual_theme,
-    heal_filter_text,
-    install_filter_bundle,
-    list_visual_themes,
-    merge_build_filter_contexts,
-    render_filter_preview_html,
-)
-from poe2brain.filters.preview import resolve_filter_install_dir
-from poe2brain.filters.soundpacks import SCALE_INTERVALS
-from poe2brain.filters.themes import parse_look_intent
+from poe2brain.filters.preview import detect_poe2_filter_dir, resolve_filter_install_dir
 from poe2brain.mcp import common
 from poe2brain.models.filters import (
     BuildFilterContext,
@@ -44,8 +25,6 @@ from poe2brain.models.filters import (
     StrictnessTier,
     VisualThemeSpec,
 )
-from poe2brain.ninja import NinjaBuildsService, decode_pob2_code_to_xml
-from poe2brain.pob.local_sync import build_input_file
 
 _NEVERSINK_STRICTNESS_ALIASES: dict[str, StrictnessTier] = {
     "soft": StrictnessTier.SOFT,
@@ -126,6 +105,8 @@ def _resolve_visual_theme(
     cvd_safe: str | bool | None = None,
     default_preset: str | None = "forbidden_abyss",
 ) -> VisualThemeSpec | None:
+    from poe2brain.filters.themes import BUILTIN_THEME_PRESETS, compose_theme, get_visual_theme
+
     eff_cvd = _normalize_cvd_flag(cvd_safe)
     has_look = bool(look is not None and look.strip())
     if has_look or eff_cvd is not None:
@@ -149,6 +130,9 @@ def _resolve_visual_theme(
 
 def _try_decode_pob_source_to_xml_fast(raw_source: str) -> str | None:
     """Resolve a PoB2 code, XML string, file path, or remote URL to XML without booting LuaJIT."""
+    from poe2brain.ninja.xml_inspector import decode_pob2_code_to_xml
+    from poe2brain.pob.local_sync import build_input_file
+
     trimmed = raw_source.strip()
     if not trimmed or trimmed.startswith("{"):
         return None
@@ -157,6 +141,8 @@ def _try_decode_pob_source_to_xml_fast(raw_source: str) -> str | None:
         if trimmed.startswith("{"):
             return None
     if trimmed.lower().startswith(("http://", "https://")):
+        from poe2brain.ninja.service import NinjaBuildsService
+
         ninja_svc = NinjaBuildsService(meta_service=common.get_meta_service())
         try:
             imp = ninja_svc.fetch_character(trimmed, load_into_pob=False)
@@ -173,6 +159,11 @@ def _try_decode_pob_source_to_xml_fast(raw_source: str) -> str | None:
 
 def _extract_slot_filter_context_fast(s_name: str) -> BuildFilterContext:
     """Extract BuildFilterContext for a persisted slot without booting LuaJIT when possible."""
+    from poe2brain.filters.coop import (
+        extract_build_filter_context,
+        extract_build_filter_context_from_xml,
+    )
+
     snap_path = common.get_pob_slot_snapshot_path(s_name)
     if snap_path.is_file():
         xml_text = snap_path.read_text(encoding="utf-8")
@@ -202,6 +193,12 @@ def _resolve_build_filter_context(
     slot: str | None,
     slots: Sequence[str] | str | None = None,
 ) -> BuildFilterContext | None:
+    from poe2brain.filters.coop import (
+        extract_build_filter_context,
+        extract_build_filter_context_from_xml,
+        merge_build_filter_contexts,
+    )
+
     contexts: list[BuildFilterContext] = []
     extra_slots = common._coerce_csv_or_list(slots)
 
@@ -277,6 +274,8 @@ def _maybe_synthesize_sound_pack(
                 f"Unsupported sound_style {sound_style!r} (expected one of: {valid})."
             ) from exc
 
+    from poe2brain.filters.soundpacks import SCALE_INTERVALS, SoundPackGenerator
+
     norm_scale = scale.strip().lower()
     if norm_scale not in SCALE_INTERVALS:
         valid_scales = ", ".join(SCALE_INTERVALS)
@@ -320,6 +319,10 @@ def _maybe_synthesize_sound_pack(
 
 
 def execute_filter_presets() -> dict[str, Any]:
+    from poe2brain.filters.generator import STRICTNESS_POLICIES
+    from poe2brain.filters.soundpacks import SCALE_INTERVALS
+    from poe2brain.filters.themes import list_visual_themes
+
     cn = get_game_realm() == GameRealm.CN
     filter_dir = None if cn else detect_poe2_filter_dir()
     themes = list_visual_themes()
@@ -416,6 +419,9 @@ def execute_filter_generate(
     offline: bool = False,
     include_text: bool = False,
 ) -> dict[str, Any]:
+    from poe2brain.filters.preview import install_filter_bundle, render_filter_preview_html
+    from poe2brain.filters.themes import audit_theme_cvd, get_visual_theme, parse_look_intent
+
     cn = get_game_realm() == GameRealm.CN
     target_dir = resolve_filter_install_dir(install_dir) if install else None
     strict_tier = _resolve_strictness_tier(strictness)
@@ -532,6 +538,9 @@ def execute_filter_restyle(
     overwrite: bool = False,
     include_text: bool = False,
 ) -> dict[str, Any]:
+    from poe2brain.filters.preview import install_filter_bundle, render_filter_preview_html
+    from poe2brain.filters.themes import audit_theme_cvd, get_visual_theme, parse_look_intent
+
     cn = get_game_realm() == GameRealm.CN
     target_dir = resolve_filter_install_dir(install_dir) if install else None
     base_only = base_only or cn
@@ -710,6 +719,8 @@ def execute_filter_heal(
         else:
             resolved_dir = sd
 
+    from poe2brain.filters.neversink import heal_filter_text
+
     report = heal_filter_text(text, filter_dir=resolved_dir)
     if resolved_out is not None:
         resolved_out.parent.mkdir(parents=True, exist_ok=True)
@@ -760,6 +771,8 @@ def execute_filter_validate(
             resolved_dir = sd.parent
         else:
             resolved_dir = sd
+
+    from poe2brain.filters.validator import FilterValidator
 
     report = FilterValidator().validate_text(text, filter_dir=resolved_dir)
     out = report.model_dump(mode="json")
@@ -855,12 +868,7 @@ def poe2_filter_restyle(
     overwrite: bool = False,
     include_text: bool = False,
 ) -> dict[str, Any]:
-    """Recommended for creating filters. Branch from a local .filter or NeverSink 'semi_strict'.
-
-    Defaults to base_only=True to keep the base's priorities, colors, and sounds (refuses in-place
-    overwrite unless overwrite=True). Pass a look/theme to customize style, or base_only=False for
-    international economy and PoB2 override injection.
-    """
+    """Branch from a local .filter or NeverSink preset (base_only=True; add theme/look)."""
     return common._safe_tool_call(
         lambda: execute_filter_restyle(
             source=source,

@@ -622,3 +622,106 @@ def test_character_challenge_returns_player_page(
         assert "poe2 pob load" in error["hint"]
         assert mcp_server.poe2_ninja_character(account_or_url=url) == error
         assert len(requests) == 2
+
+
+def test_scoring_presets_sleeper_and_ssf_helpers() -> None:
+    import pytest
+
+    import poe2brain.ninja.scoring as ninja_scoring
+
+    assert ninja_scoring.normalize_search_preset("zoom-mapper") == "zoom_mapper"
+    assert ninja_scoring.resolve_preset_sort("sleeper", None) == "sleeper"
+    assert ninja_scoring.resolve_preset_sort("zoom_mapper", None) == "mobility"
+    assert ninja_scoring.resolve_preset_sort("hc_tank", None) == "ehp"
+    assert ninja_scoring.resolve_preset_sort("boss_killer", "life") == "life"
+    with pytest.raises(ValueError, match="Unsupported preset"):
+        ninja_scoring.normalize_search_preset("invalid_preset")
+
+    rec = {
+        "active_skills": ["Blink", "Spark", "Herald of Thunder"],
+        "unique_items": ["Choir of the Storm", "Temporalis"],
+        "dewatered_dps": 850_000.0,
+        "dewatered_ehp": 28_000.0,
+        "movement_speed_mod": 1.35,
+        "movement_speed_while_using_skill": 0.4,
+        "dps_inflation_pct": 12.0,
+    }
+    mob_tags, chase = ninja_scoring._derive_mobility_and_chase(rec)
+    assert "blink_teleport" in mob_tags
+    assert "temporalis_zero_cd" in mob_tags
+    assert chase == ["Temporalis"]
+
+    score = ninja_scoring._compute_sleeper_score(
+        rec,
+        ascendancy_share_pct=1.8,
+        corpus_skill_count=3,
+        mobility_tags=mob_tags,
+        t0_chase_uniques=chase,
+    )
+    assert score > 5.0
+
+    t0_norms = {
+        ninja_scoring._norm_token(u): u
+        for u in ninja_scoring._T0_TRADE_CHASE_UNIQUES
+        if ninja_scoring._norm_token(u) != "choirofthestorm"
+    }
+    warnings = ninja_scoring.detect_ssf_chase_codependencies(
+        [rec, rec],
+        t0_norms=t0_norms,
+        q_uniq_norm="choirofthestorm",
+    )
+    assert len(warnings) == 1
+    assert "Temporalis" in warnings[0]
+    assert "Choir of the Storm" in warnings[0]
+
+    budget_rec = {
+        "main_skill": "Spark",
+        "unique_items": [],
+        "effective_dps": 250_000.0,
+        "total_ehp": 25_000.0,
+    }
+    chase_rec = {
+        "main_skill": "Spark",
+        "unique_items": ["Temporalis", "Astramentis"],
+        "effective_dps": 2_500_000.0,
+        "total_ehp": 50_000.0,
+    }
+    k_budget = ninja_scoring.build_sort_key(
+        budget_rec,
+        eff_sort="dps",
+        norm_preset="league_start",
+        eff_ssf_first=True,
+        q_skill_norm="spark",
+        t0_norms=t0_norms,
+    )
+    k_chase = ninja_scoring.build_sort_key(
+        chase_rec,
+        eff_sort="dps",
+        norm_preset="league_start",
+        eff_ssf_first=True,
+        q_skill_norm="spark",
+        t0_norms=t0_norms,
+    )
+    assert k_budget > k_chase
+
+
+def test_fetchers_url_parsers_and_time_machine_helpers() -> None:
+    import pytest
+
+    import poe2brain.ninja.fetchers as ninja_fetchers
+
+    assert ninja_fetchers.sort_time_machine_labels(
+        ["week-3", "day-2", "hour-12", "week-1", "day-2"]
+    ) == ["hour-12", "day-2", "week-1", "week-3"]
+
+    acct, char, league_hint, tm = ninja_fetchers.parse_character_target(
+        "https://poe.ninja/poe2/builds/forbiddenrites/character/Foo%231234/BarChar?timemachine=week-2"
+    )
+    assert (acct, char, league_hint, tm) == ("Foo-1234", "BarChar", "forbiddenrites", "week-2")
+
+    assert ninja_fetchers._POBBIN_POB_RE.match("https://pobb.in/abc123XYZ") is not None
+    assert ninja_fetchers._POE2DB_POB_RE.match("https://poe2db.tw/us/pob/XVcovIc9T1") is not None
+    assert ninja_fetchers._MAXROLL_POB_RE.match("https://maxroll.gg/poe2/pob/12ab34cd") is not None
+
+    with pytest.raises(ValueError, match="/api/protected/"):
+        ninja_fetchers.assert_not_protected_url("https://poe.ninja/poe2/api/protected/builds")

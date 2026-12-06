@@ -39,7 +39,6 @@ _MODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "AffixSide",
         "EngineStatus",
         "Poe2Model",
-        "PriceAmount",
         "SaleType",
         "StatRollRange",
         "UpdateStatus",

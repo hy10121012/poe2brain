@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Annotated, Any
 
 import typer
-from rich.table import Table
 
 from poe2brain.cli.common import (
     BuildLangOpt,
@@ -17,19 +16,23 @@ from poe2brain.cli.common import (
     console,
 )
 from poe2brain.config import DEFAULT_LEAGUE, get_preferred_language
-from poe2brain.i18n.resolver import _normalize_locale, is_zh_language
-from poe2brain.knowledge.zh_aliases import format_audit_zh
-from poe2brain.mcp_server import (
-    execute_ninja_character,
-    execute_ninja_search,
-    execute_ninja_snapshots,
-    execute_ninja_sync,
-)
 
 ninja_app = typer.Typer(
     help="Pillar 5: PoE Ninja PoE2 builds search, snapshots, and live PoB2 character import.",
     no_args_is_help=True,
 )
+
+
+def _mcp() -> Any:
+    from poe2brain import mcp_server
+
+    return mcp_server
+
+
+def _rich_table(*args: Any, **kwargs: Any) -> Any:
+    from rich.table import Table
+
+    return Table(*args, **kwargs)
 
 
 @ninja_app.command("sync")
@@ -44,7 +47,7 @@ def ninja_sync_cmd(
     """Sync the local runtime SQLite BuildStore from the rolling build-index release."""
 
     def _compute() -> dict[str, Any]:
-        return execute_ninja_sync(league=league, force_refresh=force)
+        return dict(_mcp().execute_ninja_sync(league=league, force_refresh=force))
 
     def _render(data: dict[str, Any]) -> None:
         console.print(
@@ -71,10 +74,10 @@ def ninja_snapshots_cmd(
     """Show live poe.ninja PoE2 build-index-state & snapshot-versions across SC/HC/SSF/HCSSF."""
 
     def _compute() -> dict[str, Any]:
-        return execute_ninja_snapshots(league=league, force_refresh=refresh)
+        return dict(_mcp().execute_ninja_snapshots(league=league, force_refresh=refresh))
 
     def _render(data: dict[str, Any]) -> None:
-        table = Table(
+        table = _rich_table(
             title=f"poe.ninja PoE2 {data['patch']} Build Snapshots ({data['requested_league']})"
         )
         table.add_column("Mode", style="cyan")
@@ -181,30 +184,32 @@ def ninja_search_cmd(
     """Search PoE2 Forbidden Rites poe.ninja builds with presets, !negation, and PoB2 metrics."""
 
     def _compute() -> dict[str, Any]:
-        return execute_ninja_search(
-            league=league,
-            preset=preset,
-            class_name=class_name,
-            ascendancy=ascendancy,
-            skill=skill,
-            support_gem=support,
-            unique_item=unique,
-            exclude_uniques=exclude_unique,
-            max_uniques=max_uniques,
-            keystone=keystone,
-            weapon_type=weapon,
-            min_dps=min_dps,
-            min_ehp=min_ehp,
-            sort_by=sort_by,
-            ssf_viable_first=ssf_viable,
-            limit=limit,
-            refresh_live_top=refresh_live,
-            include_pob_code=include_pob_code,
+        return dict(
+            _mcp().execute_ninja_search(
+                league=league,
+                preset=preset,
+                class_name=class_name,
+                ascendancy=ascendancy,
+                skill=skill,
+                support_gem=support,
+                unique_item=unique,
+                exclude_uniques=exclude_unique,
+                max_uniques=max_uniques,
+                keystone=keystone,
+                weapon_type=weapon,
+                min_dps=min_dps,
+                min_ehp=min_ehp,
+                sort_by=sort_by,
+                ssf_viable_first=ssf_viable,
+                limit=limit,
+                refresh_live_top=refresh_live,
+                include_pob_code=include_pob_code,
+            )
         )
 
     def _render(data: dict[str, Any]) -> None:
         preset_tag = f" | preset={data['preset']}" if data.get("preset") else ""
-        table = Table(
+        table = _rich_table(
             title=(
                 f"poe.ninja Builds — {data['league']} "
                 f"(matched {data['matched_builds']}/{data['corpus_total_builds']}"
@@ -279,17 +284,19 @@ def ninja_character_cmd(
     """Import a live poe.ninja character, probe time-machine timeline, or load/audit in PoB2."""
 
     def _compute() -> dict[str, Any]:
-        return execute_ninja_character(
-            account_or_url=account_or_url,
-            character=name,
-            league=league,
-            timemachine=timemachine,
-            probe_timeline=probe_timeline,
-            load_into_pob=load_pob,
-            slot=slot,
-            audit=audit,
-            force_refresh=refresh,
-            full=full or not json_output,
+        return dict(
+            _mcp().execute_ninja_character(
+                account_or_url=account_or_url,
+                character=name,
+                league=league,
+                timemachine=timemachine,
+                probe_timeline=probe_timeline,
+                load_into_pob=load_pob,
+                slot=slot,
+                audit=audit,
+                force_refresh=refresh,
+                full=full or not json_output,
+            )
         )
 
     def _render(data: dict[str, Any]) -> None:
@@ -317,8 +324,12 @@ def ninja_character_cmd(
             if data.get("character")
             else data["requested_source"]
         )
+        from poe2brain.i18n.resolver import _normalize_locale, is_zh_language
+
         eff_lang = lang if lang is not None else get_preferred_language()
         if is_zh_language(eff_lang):
+            from poe2brain.knowledge.zh_aliases import format_audit_zh
+
             typer.echo(ident)
             if data.get("pob_stats"):
                 _render_build_stats({**data["pob_stats"], "slot": slot}, lang=eff_lang)
